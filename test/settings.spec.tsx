@@ -4,7 +4,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { createRoot } from 'react-dom/client'
 import { act, useState } from 'react'
 import { zh, en } from '../src/client/locales.ts'
-import { SettingsRow } from '../src/client/SettingsRow.tsx'
+import {
+  NotificationBellIcon,
+  NotificationMainPage,
+  NotificationSettingsPage,
+  SettingsRow,
+} from '../src/client/SettingsRow.tsx'
 import { injectStyles } from '../src/client/styles.ts'
 import {
   DEFAULT_SHARED_NOTIFICATION_DEFAULTS,
@@ -495,6 +500,14 @@ describe('SettingsRow UI and accessibility', () => {
     const zhKeys = Object.keys(zh).sort()
     const enKeys = Object.keys(en).sort()
     expect(zhKeys).toEqual(enKeys)
+    expect(zh['nav.label']).toBe('通知')
+    expect(en['nav.label']).toBe('Notifications')
+    expect(zh['page.title']).toBe('通知')
+    expect(en['page.title']).toBe('Notifications')
+    expect(zh['events.kind.plan-review']).toBe('等待我审阅计划')
+    expect(en['events.kind.plan-review']).toBe('Waiting for plan review')
+    expect(zh['test.title']).toBe('DSH 测试通知')
+    expect(zh['test.body']).toBe('此设备可以接收通知。')
 
     const forbidden = [
       '多档',
@@ -528,6 +541,13 @@ describe('SettingsRow UI and accessibility', () => {
     expect(css).toContain('min-width: 0')
     expect(css).toContain('@media (max-width: 480px)')
     expect(css).toContain(':focus-visible')
+    expect(css).toContain('.dsh-notif-page')
+    expect(css).toContain('.dsh-notif-page--main')
+    expect(css).toContain('.dsh-notif-page-header')
+    expect(css).toContain('.dsh-notif-banner')
+    expect(css).toContain('--dsw-alias-brand-primary')
+    expect(css).toContain('max-width: 760px')
+    expect(css).toContain('overflow-y: auto')
   })
 
   it('shows muted state hint when off and enforces conservative hiding when configReliable is false', () => {
@@ -594,5 +614,167 @@ describe('SettingsRow UI and accessibility', () => {
     })
     expect(onRestoreDeviceDefault).toHaveBeenCalledWith({ eventKind: 'completed' })
     view.unmount()
+  })
+
+  it('renders standalone page header, grouped cards, and data-plugin for settings-page and main-page variants', () => {
+    const baseProps = {
+      enabled: true,
+      permission: 'granted' as const,
+      scopeReady: true,
+      busy: false,
+      testing: false,
+      errorMessage: null,
+      statusMessage: null,
+      onToggle: vi.fn(),
+      onTest: vi.fn(),
+      t: (key: keyof typeof zh) => zh[key],
+    }
+
+    const settingsView = renderRow({ ...baseProps, variant: 'settings-page' })
+    const settingsRoot = settingsView.container.firstElementChild as HTMLElement | null
+    expect(settingsRoot?.getAttribute('data-plugin')).toBe('dsh-notification')
+    expect(settingsRoot?.classList.contains('dsh-notif-page')).toBe(true)
+    expect(settingsRoot?.classList.contains('dsh-notif-page--main')).toBe(false)
+    expect(settingsView.container.querySelector('.dsh-notif-page-header')?.textContent).toContain('通知')
+    expect(settingsView.container.querySelector('.dsh-notif-page-header')?.textContent).toContain(
+      zh['page.subtitle'],
+    )
+    expect(settingsView.container.querySelectorAll('.dsh-notif-card').length).toBeGreaterThanOrEqual(2)
+    settingsView.unmount()
+
+    const mainView = renderRow({ ...baseProps, variant: 'main-page' })
+    const mainRoot = mainView.container.firstElementChild as HTMLElement | null
+    expect(mainRoot?.getAttribute('data-plugin')).toBe('dsh-notification')
+    expect(mainRoot?.classList.contains('dsh-notif-page')).toBe(true)
+    expect(mainRoot?.classList.contains('dsh-notif-page--main')).toBe(true)
+    expect(mainView.container.querySelector('.dsh-notif-page-header')?.textContent).toContain('通知')
+    mainView.unmount()
+
+    // Convenience alias components render the corresponding standalone variants.
+    const aliasContainer = document.createElement('div')
+    document.body.appendChild(aliasContainer)
+    const aliasRoot = createRoot(aliasContainer)
+    act(() => {
+      aliasRoot.render(
+        <>
+          <NotificationSettingsPage {...baseProps} />
+          <NotificationMainPage {...baseProps} />
+        </>,
+      )
+    })
+    expect(aliasContainer.querySelectorAll('.dsh-notif-page').length).toBe(2)
+    expect(aliasContainer.querySelectorAll('.dsh-notif-page--main').length).toBe(1)
+    act(() => {
+      aliasRoot.unmount()
+    })
+    aliasContainer.remove()
+  })
+
+  it('shows prominent permission prompt banner when enabled and permission is default, invoking onRequestPermission', () => {
+    const onRequestPermission = vi.fn()
+    const onToggle = vi.fn()
+    const view = renderRow({
+      variant: 'main-page',
+      enabled: true,
+      permission: 'default',
+      scopeReady: true,
+      busy: false,
+      testing: false,
+      errorMessage: null,
+      statusMessage: null,
+      onToggle,
+      onTest: vi.fn(),
+      onRequestPermission,
+      t: (key) => zh[key],
+    })
+
+    const banner = view.container.querySelector('[data-section="permission-prompt"]')
+    expect(banner).not.toBeNull()
+    expect(banner?.textContent).toContain(zh['permission.allowTitle'])
+    expect(banner?.textContent).toContain(zh['permission.allowDesc'])
+    const allowBtn = banner?.querySelector('button[data-action="allow-permission"]') as HTMLButtonElement | null
+    expect(allowBtn).not.toBeNull()
+    expect(allowBtn?.textContent).toContain(zh['permission.allowButton'])
+
+    act(() => {
+      allowBtn?.click()
+    })
+    expect(onRequestPermission).toHaveBeenCalledTimes(1)
+    expect(onToggle).not.toHaveBeenCalled()
+    view.unmount()
+
+    // Falls back to onToggle(true) when onRequestPermission is omitted.
+    const fallbackOnToggle = vi.fn()
+    const fallbackView = renderRow({
+      enabled: true,
+      permission: 'default',
+      scopeReady: true,
+      busy: false,
+      testing: false,
+      errorMessage: null,
+      statusMessage: null,
+      onToggle: fallbackOnToggle,
+      onTest: vi.fn(),
+      t: (key) => zh[key],
+    })
+    const fallbackBtn = fallbackView.container.querySelector(
+      '[data-section="permission-prompt"] button[data-action="allow-permission"]',
+    ) as HTMLButtonElement | null
+    act(() => {
+      fallbackBtn?.click()
+    })
+    expect(fallbackOnToggle).toHaveBeenCalledWith(true)
+    fallbackView.unmount()
+
+    // Hidden when disabled, denied, or scope is not ready.
+    for (const hiddenCase of [
+      { enabled: false, permission: 'default' as const, scopeReady: true },
+      { enabled: true, permission: 'denied' as const, scopeReady: true },
+      { enabled: true, permission: 'default' as const, scopeReady: false },
+    ]) {
+      const hiddenView = renderRow({
+        ...hiddenCase,
+        busy: false,
+        testing: false,
+        errorMessage: null,
+        statusMessage: null,
+        onToggle: vi.fn(),
+        onTest: vi.fn(),
+        t: (key) => zh[key],
+      })
+      expect(hiddenView.container.querySelector('[data-section="permission-prompt"]')).toBeNull()
+      hiddenView.unmount()
+    }
+  })
+
+  it('renders accessible NotificationBellIcon SVG with stroke="currentColor" and aria-hidden="true"', () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    act(() => {
+      root.render(
+        <>
+          <NotificationBellIcon />
+          <NotificationBellIcon size={20} active />
+        </>,
+      )
+    })
+
+    const svgs = container.querySelectorAll('svg')
+    expect(svgs.length).toBe(2)
+    expect(svgs[0]?.getAttribute('aria-hidden')).toBe('true')
+    expect(svgs[0]?.getAttribute('width')).toBe('16')
+    expect(svgs[0]?.getAttribute('height')).toBe('16')
+    expect(svgs[0]?.innerHTML).toContain('stroke="currentColor"')
+
+    expect(svgs[1]?.getAttribute('aria-hidden')).toBe('true')
+    expect(svgs[1]?.getAttribute('width')).toBe('20')
+    expect(svgs[1]?.getAttribute('height')).toBe('20')
+    expect(svgs[1]?.getAttribute('data-active')).toBe('true')
+
+    act(() => {
+      root.unmount()
+    })
+    container.remove()
   })
 })

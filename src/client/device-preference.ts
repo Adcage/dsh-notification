@@ -69,11 +69,13 @@ export interface DevicePreferenceRecordInput {
 
 export interface ReadPreferenceResult {
   readonly enabled: boolean
+  readonly explicit: boolean
   readonly valid: boolean
 }
 
 export interface ReadDevicePreferenceV2Result {
   readonly enabled: boolean
+  readonly explicit: boolean
   readonly overrides: DevicePreferenceOverrides
   readonly valid: boolean
   readonly corrupted: boolean
@@ -132,6 +134,7 @@ function makeConservativeOverrides(): DevicePreferenceOverrides {
 function makeConservativeReadResult(corrupted: boolean): ReadDevicePreferenceV2Result {
   return {
     enabled: false,
+    explicit: false,
     overrides: makeConservativeOverrides(),
     valid: false,
     corrupted,
@@ -348,7 +351,8 @@ function readRawPreferenceItem(
 function decodePreferenceRecordFromRaw(raw: string | null): ReadDevicePreferenceV2Result {
   if (raw === null) {
     return {
-      enabled: false,
+      enabled: true,
+      explicit: false,
       overrides: {},
       valid: true,
       corrupted: false,
@@ -360,6 +364,7 @@ function decodePreferenceRecordFromRaw(raw: string | null): ReadDevicePreference
   }
   return {
     enabled: migrated.record.enabled,
+    explicit: true,
     overrides: migrated.record.overrides ?? {},
     valid: true,
     corrupted: false,
@@ -418,11 +423,11 @@ export function readDevicePreference(
   scopeKey: string,
 ): ReadPreferenceResult {
   const fetched = readRawPreferenceItem(storage, origin, scopeKey)
-  if (!fetched.ok) return { enabled: false, valid: false }
-  if (fetched.raw === null) return { enabled: false, valid: true }
+  if (!fetched.ok) return { enabled: false, explicit: false, valid: false }
+  if (fetched.raw === null) return { enabled: true, explicit: false, valid: true }
   const migrated = migrateDevicePreference(fetched.raw)
-  if (!migrated.ok) return { enabled: false, valid: false }
-  return { enabled: migrated.record.enabled, valid: true }
+  if (!migrated.ok) return { enabled: false, explicit: false, valid: false }
+  return { enabled: migrated.record.enabled, explicit: true, valid: true }
 }
 
 export function writeDevicePreference(

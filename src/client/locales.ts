@@ -4,10 +4,17 @@
  */
 
 export const en = {
+  'nav.label': 'Notifications',
+  'page.title': 'Notifications',
+  'page.subtitle': 'Manage browser alerts, rules, and click behavior for this device.',
   'device.title': 'Receive notifications on this device',
   'device.description': 'Applies only to this browser and does not change other devices.',
   'device.mutedHint': 'Notifications are currently off on this device. Preferences below take effect once enabled and allowed.',
   'permission.default': 'Turn on to let this browser ask for notification permission.',
+  'permission.allowTitle': 'Allow browser notifications to start receiving alerts',
+  'permission.allowDesc': 'Notifications are enabled by default on this device. Click once to grant browser permission.',
+  'permission.allowButton': 'Allow notifications',
+  'permission.autoPromptHint': 'If the browser did not show a prompt automatically, click the button above.',
   'permission.denied': 'Notifications are blocked by this browser. Allow notifications in site permissions.',
   'permission.unsupported': 'System notifications are not supported in this browser.',
   'scope.loading': 'Connecting to host…',
@@ -92,10 +99,17 @@ export const en = {
 } as const
 
 export const zh: Record<keyof typeof en, string> = {
+  'nav.label': '通知',
+  'page.title': '通知',
+  'page.subtitle': '管理此设备的会话提醒、触发时机、隐私和点击跳转方式。',
   'device.title': '此设备接收通知',
   'device.description': '仅影响当前浏览器，不会更改其他设备的设置。',
   'device.mutedHint': '此设备当前未开启接收通知，以下偏好将在开启并允许通知后生效。',
   'permission.default': '开启后，浏览器会询问是否允许显示通知。',
+  'permission.allowTitle': '还差一步：允许浏览器显示通知',
+  'permission.allowDesc': '此设备已默认开启通知，点一下下方按钮完成浏览器授权即可立即收到提醒。',
+  'permission.allowButton': '立即允许通知',
+  'permission.autoPromptHint': '如果浏览器没有自动弹出授权框，请点击上方按钮。',
   'permission.denied': '浏览器已阻止通知。请在网站权限中允许通知。',
   'permission.unsupported': '当前浏览器不支持系统通知。',
   'scope.loading': '正在连接宿主…',

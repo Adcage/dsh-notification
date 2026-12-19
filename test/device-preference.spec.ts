@@ -30,7 +30,7 @@ function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
 }
 
 describe('device preference and browser permission', () => {
-  it('no_prompt_on_load: reading preference and permission never triggers requestPermission', () => {
+  it('default_enabled_new_device: new device defaults to enabled=true, explicit=false without triggering requestPermission or sending before granted', () => {
     const storage = createMemoryStorage()
     const requestPermission = vi.fn()
     const env = {
@@ -41,16 +41,26 @@ describe('device preference and browser permission', () => {
     }
 
     const pref = readDevicePreference(storage, 'https://dsh.example', 'scope-a')
+    const record = readDevicePreferenceRecord(storage, 'https://dsh.example', 'scope-a')
     const perm = getNotificationPermissionState(env)
 
-    expect(pref.enabled).toBe(false)
+    expect(pref).toEqual({ enabled: true, explicit: false, valid: true })
+    expect(record).toEqual({
+      enabled: true,
+      explicit: false,
+      overrides: {},
+      valid: true,
+      corrupted: false,
+    })
     expect(perm).toBe('default')
     expect(canSendDeviceNotification(pref.enabled, perm)).toBe(false)
+    expect(canSendDeviceNotification(pref.enabled, 'granted')).toBe(true)
     expect(requestPermission).not.toHaveBeenCalled()
   })
 
-  it('permission_denied: turning on when blocked returns denied without looping permission requests', async () => {
+  it('permission_denied: turning on when blocked returns denied without looping permission requests or overwriting explicit false', async () => {
     const storage = createMemoryStorage()
+    writeDevicePreference(storage, 'https://dsh.example', 'scope-a', false)
     const requestPermission = vi.fn().mockResolvedValue('denied')
     const env = {
       Notification: {
@@ -68,29 +78,83 @@ describe('device preference and browser permission', () => {
 
     expect(result).toEqual({ ok: false, reason: 'permission-denied', permission: 'denied' })
     expect(requestPermission).not.toHaveBeenCalled()
-    expect(readDevicePreference(storage, 'https://dsh.example', 'scope-a').enabled).toBe(false)
+    expect(readDevicePreference(storage, 'https://dsh.example', 'scope-a')).toEqual({
+      enabled: false,
+      explicit: true,
+      valid: true,
+    })
+    expect(canSendDeviceNotification(true, 'denied')).toBe(false)
   })
 
-  it('device_isolation: isolates preferences by origin and authenticated scopeKey across sign-in switches', () => {
+  it('device_isolation: isolates explicit false and overrides by origin and authenticated scopeKey across sign-in switches', () => {
     const storage = createMemoryStorage()
 
-    expect(writeDevicePreference(storage, 'https://a.example', 'scope-user-1', true)).toEqual({ ok: true })
-    expect(readDevicePreference(storage, 'https://a.example', 'scope-user-1').enabled).toBe(true)
+    expect(
+      writeDevicePreferenceRecord(storage, 'https://a.example', 'scope-user-1', {
+        version: 2,
+        enabled: false,
+        overrides: { hideContent: true, previewLength: 60 },
+      }),
+    ).toEqual({ ok: true })
 
-    // Different authenticated identity on same origin must NOT inherit previous user's preference
-    expect(readDevicePreference(storage, 'https://a.example', 'scope-user-2').enabled).toBe(false)
-    // Different origin must NOT inherit preference
-    expect(readDevicePreference(storage, 'https://b.example', 'scope-user-1').enabled).toBe(false)
+    expect(readDevicePreference(storage, 'https://a.example', 'scope-user-1')).toEqual({
+      enabled: false,
+      explicit: true,
+      valid: true,
+    })
+    expect(readDevicePreferenceRecord(storage, 'https://a.example', 'scope-user-1')).toEqual({
+      enabled: false,
+      explicit: true,
+      overrides: { hideContent: true, previewLength: 60 },
+      valid: true,
+      corrupted: false,
+      migrated: false,
+      sourceVersion: 2,
+    })
+
+    // Different authenticated identity on same origin must NOT inherit previous user's explicit false or overrides
+    expect(readDevicePreference(storage, 'https://a.example', 'scope-user-2')).toEqual({
+      enabled: true,
+      explicit: false,
+      valid: true,
+    })
+    expect(readDevicePreferenceRecord(storage, 'https://a.example', 'scope-user-2')).toEqual({
+      enabled: true,
+      explicit: false,
+      overrides: {},
+      valid: true,
+      corrupted: false,
+    })
+    // Different origin must NOT inherit explicit false or overrides
+    expect(readDevicePreference(storage, 'https://b.example', 'scope-user-1')).toEqual({
+      enabled: true,
+      explicit: false,
+      valid: true,
+    })
+    expect(readDevicePreferenceRecord(storage, 'https://b.example', 'scope-user-1')).toEqual({
+      enabled: true,
+      explicit: false,
+      overrides: {},
+      valid: true,
+      corrupted: false,
+    })
     // Stored keys and values must not expose raw secrets or unexpected fields
     for (const [k, v] of storage.store.entries()) {
       expect(k).toMatch(/^dsh-notification\.pref\.v1\./)
-      expect(JSON.parse(v)).toEqual({ version: 1, enabled: true })
+      expect(JSON.parse(v)).toEqual({
+        version: 2,
+        enabled: false,
+        overrides: { hideContent: true, previewLength: 60 },
+      })
     }
   })
 
   it('save_failed: keeps previous value and returns failure when browser storage throws', () => {
+    const store = new Map<string, string>()
+    const key = preferenceStorageKey('https://dsh.example', 'scope-a')
+    store.set(key, JSON.stringify({ version: 1, enabled: false }))
     const throwingStorage: StorageLike = {
-      getItem: () => null,
+      getItem: (k) => store.get(k) ?? null,
       setItem: () => {
         throw new Error('QuotaExceededError')
       },
@@ -99,7 +163,11 @@ describe('device preference and browser permission', () => {
 
     const write = writeDevicePreference(throwingStorage, 'https://dsh.example', 'scope-a', true)
     expect(write.ok).toBe(false)
-    expect(readDevicePreference(throwingStorage, 'https://dsh.example', 'scope-a').enabled).toBe(false)
+    expect(readDevicePreference(throwingStorage, 'https://dsh.example', 'scope-a')).toEqual({
+      enabled: false,
+      explicit: true,
+      valid: true,
+    })
   })
 })
 
@@ -115,6 +183,7 @@ describe('T05 / V03: device preference v2 migration, corruption safety, and cros
 
     expect(firstRead).toEqual({
       enabled: false,
+      explicit: true,
       overrides: {},
       valid: true,
       corrupted: false,
@@ -166,6 +235,7 @@ describe('T05 / V03: device preference v2 migration, corruption safety, and cros
 
     const expectedConservative = {
       enabled: false,
+      explicit: false,
       overrides: {
         hideContent: true,
         showPreview: false,
@@ -205,13 +275,18 @@ describe('T05 / V03: device preference v2 migration, corruption safety, and cros
     expect(saved).toEqual({ ok: true })
 
     // Backwards-compatible Phase 01 reader recognizes v2 records
-    expect(readDevicePreference(storage, origin, scopeKey)).toEqual({ enabled: true, valid: true })
+    expect(readDevicePreference(storage, origin, scopeKey)).toEqual({
+      enabled: true,
+      explicit: true,
+      valid: true,
+    })
 
     // Toggling the main switch off via writeDevicePreference must preserve v2 overrides
     expect(writeDevicePreference(storage, origin, scopeKey, false)).toEqual({ ok: true })
     const afterDisable = readDevicePreferenceRecord(storage, origin, scopeKey)
     expect(afterDisable).toEqual({
       enabled: false,
+      explicit: true,
       overrides: {
         when: 'not-using-dsh',
         showPreview: false,
@@ -261,6 +336,7 @@ describe('T05 / V03: device preference v2 migration, corruption safety, and cros
       expect(res).toEqual({ ok: true, permission: 'granted' })
       expect(readDevicePreferenceRecord(storage, origin, scopeKey)).toEqual({
         enabled: true,
+        explicit: true,
         overrides: { hideContent: true, previewLength: 60 },
         valid: true,
         corrupted: false,
@@ -351,6 +427,7 @@ describe('T05 / V03: device preference v2 migration, corruption safety, and cros
     expect(onChange).toHaveBeenCalledTimes(1)
     expect(onChange).toHaveBeenLastCalledWith({
       enabled: true,
+      explicit: true,
       overrides: { when: 'always', hideContent: true },
       valid: true,
       corrupted: false,
@@ -363,16 +440,18 @@ describe('T05 / V03: device preference v2 migration, corruption safety, and cros
     expect(onChange).toHaveBeenCalledTimes(2)
     expect(onChange).toHaveBeenLastCalledWith({
       enabled: false,
+      explicit: false,
       overrides: { hideContent: true, showPreview: false, showWorkspaceName: false },
       valid: false,
       corrupted: true,
     })
 
-    // Removal resets to disabled empty overrides
+    // Removal resets to unset new-device default (enabled=true, explicit=false, empty overrides)
     dispatch({ key: expectedKey, newValue: null })
     expect(onChange).toHaveBeenCalledTimes(3)
     expect(onChange).toHaveBeenLastCalledWith({
-      enabled: false,
+      enabled: true,
+      explicit: false,
       overrides: {},
       valid: true,
       corrupted: false,
@@ -385,5 +464,55 @@ describe('T05 / V03: device preference v2 migration, corruption safety, and cros
       newValue: JSON.stringify({ version: 2, enabled: false }),
     })
     expect(onChange).toHaveBeenCalledTimes(3)
+  })
+
+  it('preserve_explicit_disabled: explicitly saving enabled=false persists explicit=true and stays false across reload and missing storage stays conservative', () => {
+    const storage = createMemoryStorage()
+    const origin = 'https://dsh.example'
+    const scopeKey = 'scope-explicit-off'
+
+    // Brand new device starts enabled=true, explicit=false
+    expect(readDevicePreferenceRecord(storage, origin, scopeKey)).toEqual({
+      enabled: true,
+      explicit: false,
+      overrides: {},
+      valid: true,
+      corrupted: false,
+    })
+
+    // User turns off notifications explicitly
+    expect(writeDevicePreference(storage, origin, scopeKey, false)).toEqual({ ok: true })
+    expect(readDevicePreference(storage, origin, scopeKey)).toEqual({
+      enabled: false,
+      explicit: true,
+      valid: true,
+    })
+    expect(readDevicePreferenceRecord(storage, origin, scopeKey)).toEqual({
+      enabled: false,
+      explicit: true,
+      overrides: {},
+      valid: true,
+      corrupted: false,
+      migrated: true,
+      sourceVersion: 1,
+    })
+
+    // Missing storage still fails conservatively to enabled=false + hideContent=true
+    expect(readDevicePreference(null, origin, scopeKey)).toEqual({
+      enabled: false,
+      explicit: false,
+      valid: false,
+    })
+    expect(readDevicePreferenceRecord(null, origin, scopeKey)).toEqual({
+      enabled: false,
+      explicit: false,
+      overrides: {
+        hideContent: true,
+        showPreview: false,
+        showWorkspaceName: false,
+      },
+      valid: false,
+      corrupted: false,
+    })
   })
 })

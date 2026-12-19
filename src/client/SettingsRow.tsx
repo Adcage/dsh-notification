@@ -24,6 +24,8 @@ export type DeviceOverrideRestoreTarget =
   | keyof Omit<DevicePreferenceOverrides, 'events'>
   | { readonly eventKind: NotificationEventKind }
 
+export type SettingsViewVariant = 'row' | 'settings-page' | 'main-page'
+
 export interface SettingsRowProps {
   readonly enabled: boolean
   readonly permission: NotificationPermissionState
@@ -35,6 +37,10 @@ export interface SettingsRowProps {
   readonly onToggle: (nextEnabled: boolean) => void
   readonly onTest: () => void
   readonly t: NotificationTranslate
+  /** Layout variant: compact row inside General, or standalone page in settings/main slots. */
+  readonly variant?: SettingsViewVariant
+  /** Optional explicit permission request handler for the one-click allow banner. */
+  readonly onRequestPermission?: () => void
   /** Shared defaults synced from host config; falls back to DEFAULT_SHARED_NOTIFICATION_DEFAULTS. */
   readonly sharedDefaults?: SharedNotificationDefaults
   /** Per-device overrides stored locally for this origin + scopeKey. */
@@ -166,6 +172,42 @@ function translateDiagnosticReason(
   return t('diagnostics.reason.unknown')
 }
 
+export function NotificationBellIcon(props?: {
+  readonly size?: number
+  readonly active?: boolean
+}): ReactElement {
+  const size = props?.size ?? 16
+  const active = props?.active === true
+  const strokeWidth = active ? '1.75' : '1.5'
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      data-active={active ? 'true' : 'false'}
+    >
+      <path
+        d="M4.5 6.5a3.5 3.5 0 0 1 7 0c0 2.5 1 3.75 1.5 4.5H3c.5-.75 1.5-2 1.5-4.5Z"
+        stroke="currentColor"
+        strokeWidth={strokeWidth}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        fill={active ? 'currentColor' : 'none'}
+        fillOpacity={active ? 0.16 : 0}
+      />
+      <path
+        d="M6.5 12.5a1.5 1.5 0 0 0 3 0"
+        stroke="currentColor"
+        strokeWidth={strokeWidth}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
 function ChevronIcon(): ReactElement {
   return (
     <span className="dsh-notif-chevron" aria-hidden="true">
@@ -260,6 +302,8 @@ export function SettingsRow({
   onToggle,
   onTest,
   t,
+  variant = 'row',
+  onRequestPermission,
   sharedDefaults = DEFAULT_SHARED_NOTIFICATION_DEFAULTS,
   deviceOverrides = {},
   configReliable = true,
@@ -323,15 +367,17 @@ export function SettingsRow({
     hint = t('permission.denied')
   } else if (!scopeReady) {
     hint = t('scope.loading')
-  } else if (permission === 'default' && !effectiveChecked) {
+  } else if (permission === 'default' && !enabled) {
     hint = t('permission.default')
   }
+
+  const showPermissionPrompt = enabled && permission === 'default' && scopeReady
 
   const hasManualOpenId =
     typeof manualOpenSessionId === 'string' && manualOpenSessionId.trim().length > 0
 
-  return (
-    <div className="dsh-notif-row" data-plugin="dsh-notification">
+  const deviceStatusSection = (
+    <>
       <div className="dsh-notif-main">
         <div className="dsh-notif-copy">
           <div className="dsh-notif-title-line">
@@ -348,6 +394,38 @@ export function SettingsRow({
           onChange={onToggle}
         />
       </div>
+
+      {showPermissionPrompt && (
+        <div
+          className="dsh-notif-banner dsh-notif-banner--permission"
+          data-section="permission-prompt"
+          role="region"
+          aria-label={t('permission.allowTitle')}
+        >
+          <div className="dsh-notif-banner-body">
+            <div className="dsh-notif-banner-title">{t('permission.allowTitle')}</div>
+            <div className="dsh-notif-note">{t('permission.allowDesc')}</div>
+            <div className="dsh-notif-note">{t('permission.autoPromptHint')}</div>
+          </div>
+          <div className="dsh-notif-banner-actions">
+            <button
+              type="button"
+              className="dsh-notif-btn dsh-notif-btn--primary"
+              data-action="allow-permission"
+              disabled={busy}
+              onClick={() => {
+                if (onRequestPermission) {
+                  onRequestPermission()
+                } else {
+                  onToggle(true)
+                }
+              }}
+            >
+              {t('permission.allowButton')}
+            </button>
+          </div>
+        </div>
+      )}
 
       {hint !== null && (
         <div
@@ -424,8 +502,11 @@ export function SettingsRow({
           </span>
         )}
       </div>
+    </>
+  )
 
-      <div className="dsh-notif-prefs" data-muted={effectiveChecked ? 'false' : 'true'}>
+  const preferencesSection = (
+    <div className="dsh-notif-prefs" data-muted={effectiveChecked ? 'false' : 'true'}>
         {!effectiveChecked && (
           <div className="dsh-notif-note">{t('device.mutedHint')}</div>
         )}
@@ -598,8 +679,10 @@ export function SettingsRow({
           </div>
         </div>
       </div>
+  )
 
-      <div className="dsh-notif-section">
+  const eventsSection = (
+    <div className="dsh-notif-section">
         <button
           type="button"
           className="dsh-notif-expand-btn"
@@ -668,8 +751,10 @@ export function SettingsRow({
           </div>
         )}
       </div>
+  )
 
-      <div className="dsh-notif-section">
+  const moreSection = (
+    <div className="dsh-notif-section">
         <button
           type="button"
           className="dsh-notif-expand-btn"
@@ -902,6 +987,44 @@ export function SettingsRow({
           </div>
         )}
       </div>
+  )
+
+  if (variant === 'settings-page' || variant === 'main-page') {
+    const pageClassName =
+      variant === 'main-page' ? 'dsh-notif-page dsh-notif-page--main' : 'dsh-notif-page'
+    return (
+      <div className={pageClassName} data-plugin="dsh-notification" data-variant={variant}>
+        <div className="dsh-notif-page-inner">
+          <header className="dsh-notif-page-header">
+            <div className="dsh-notif-page-title-row">
+              <NotificationBellIcon size={18} active={effectiveChecked} />
+              <h1 className="dsh-notif-page-title">{t('page.title')}</h1>
+            </div>
+            <p className="dsh-notif-page-subtitle">{t('page.subtitle')}</p>
+          </header>
+          <section className="dsh-notif-card">{deviceStatusSection}</section>
+          <section className="dsh-notif-card">{preferencesSection}</section>
+          <section className="dsh-notif-card">{eventsSection}</section>
+          <section className="dsh-notif-card">{moreSection}</section>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="dsh-notif-row" data-plugin="dsh-notification">
+      {deviceStatusSection}
+      {preferencesSection}
+      {eventsSection}
+      {moreSection}
     </div>
   )
+}
+
+export function NotificationSettingsPage(props: SettingsRowProps): ReactElement {
+  return <SettingsRow {...props} variant={props.variant ?? 'settings-page'} />
+}
+
+export function NotificationMainPage(props: SettingsRowProps): ReactElement {
+  return <SettingsRow {...props} variant={props.variant ?? 'main-page'} />
 }

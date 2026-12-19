@@ -70,8 +70,19 @@ import {
   PendingInteractionObserver,
   type PendingInteractionLike,
 } from './pending-interactions.ts'
-import { SettingsRow, type DeviceOverrideRestoreTarget } from './SettingsRow.tsx'
-import { mountSettingsRowSlot, type SettingsSlotService } from './slot-adapter.ts'
+import { PermissionRequestCoordinator } from './permission-coordinator.ts'
+import {
+  NotificationBellIcon,
+  SettingsRow,
+  type DeviceOverrideRestoreTarget,
+  type SettingsViewVariant,
+} from './SettingsRow.tsx'
+import {
+  SETTINGS_SECTION_SLOT,
+  mountMainNotificationPanel,
+  mountSettingsSectionSlot,
+  type SettingsSlotService,
+} from './slot-adapter.ts'
 import { injectStyles } from './styles.ts'
 import {
   TabCoordinator,
@@ -545,6 +556,7 @@ export class DeviceNotificationController {
   private tabActionUnsubscribe: (() => void) | undefined
   private clickRouter: NotificationClickRouter | undefined
   private pendingObserver: PendingInteractionObserver | undefined
+  private readonly permissionCoordinator: PermissionRequestCoordinator
   private readonly pendingActionAcks = new Map<string, PendingActionAck>()
 
   private activePanelId: string | null = null
@@ -576,7 +588,7 @@ export class DeviceNotificationController {
     }
 
     this.snapshot = {
-      enabled: false,
+      enabled: true,
       permission: getNotificationPermissionState(this.options.env),
       scopeKey: undefined,
       busy: false,
@@ -593,6 +605,36 @@ export class DeviceNotificationController {
       manualOpenSessionId: null,
       manualOpenUnavailable: false,
     }
+
+    this.permissionCoordinator = new PermissionRequestCoordinator({
+      getEnabled: () => this.snapshot.enabled,
+      getPermission: () => getNotificationPermissionState(this.options.env),
+      requestPermission: async () => {
+        const api = (this.options.env ?? (globalThis as unknown as BrowserNotificationEnv)).Notification as
+          | {
+              readonly permission?: 'default' | 'granted' | 'denied'
+              requestPermission?: () => Promise<'default' | 'granted' | 'denied'> | 'default' | 'granted' | 'denied'
+            }
+          | undefined
+        if (!api) return 'default'
+        if (api.permission === 'granted' || api.permission === 'denied') {
+          return api.permission
+        }
+        if (typeof api.requestPermission !== 'function') {
+          return api.permission ?? 'default'
+        }
+        return await Promise.resolve(api.requestPermission())
+      },
+      onPermissionChanged: (nextPerm) => {
+        if (this.disposed) return
+        if (nextPerm !== this.snapshot.permission) {
+          this.update({ permission: nextPerm })
+        }
+        if (nextPerm === 'granted' && this.snapshot.enabled) {
+          this.opportunisticEnsureWorker()
+        }
+      },
+    })
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -1135,6 +1177,15 @@ export class DeviceNotificationController {
 
     if (canSendDeviceNotification(pref.enabled, permission)) {
       this.opportunisticEnsureWorker()
+    } else if (pref.enabled && permission === 'default') {
+      if (scopeChanged) {
+        this.permissionCoordinator.resetForNewScope()
+      }
+      void this.permissionCoordinator.tryRequest('entry').then((nextPerm) => {
+        if (!this.disposed && this.snapshot.enabled && nextPerm === 'default') {
+          this.permissionCoordinator.attachGestureFallback(globalThis.window)
+        }
+      })
     }
 
     this.startPollLoop(nextScope)
@@ -1254,7 +1305,11 @@ export class DeviceNotificationController {
     if (this.disposed || signal?.aborted || this.snapshot.scopeKey !== scopeKey) return
 
     const foregroundState = coordinator.getAggregatedForegroundState(event.sessionId)
-    const initialPermission = getNotificationPermissionState(this.options.env)
+    let initialPermission = getNotificationPermissionState(this.options.env)
+    if (initialPermission === 'default' && this.snapshot.enabled && this.snapshot.scopeKey === scopeKey) {
+      initialPermission = await this.permissionCoordinator.tryRequest('pre-notify')
+      if (this.disposed || signal?.aborted || this.snapshot.scopeKey !== scopeKey) return
+    }
     const decision = evaluateNotificationPolicy({
       event,
       deviceEnabled: this.snapshot.enabled,
@@ -2089,6 +2144,7 @@ export class DeviceNotificationController {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.permissionCoordinator.dispose()
     this.scopeAbort?.abort()
     this.scopeAbort = undefined
     this.testAbort?.abort()
@@ -2341,7 +2397,10 @@ export function apply(ctx: ClientContextLike): void {
       }, `${PLUGIN_ID}: uiSession pending interactions binding`)
     })
 
-    function ConnectedSettingsRow(): ReactElement {
+    let activeSettingsSlot: string | undefined
+    const settingsSlotListeners = new Set<() => void>()
+
+    function renderNotificationSurface(variant: SettingsViewVariant): ReactElement {
       const snap = useSyncExternalStore(
         controller.subscribe,
         controller.getSnapshot,
@@ -2349,6 +2408,7 @@ export function apply(ctx: ClientContextLike): void {
       )
       return (
         <SettingsRow
+          variant={variant}
           enabled={snap.enabled}
           permission={snap.permission}
           scopeReady={snap.scopeKey !== undefined}
@@ -2366,6 +2426,9 @@ export function apply(ctx: ClientContextLike): void {
           manualOpenSessionId={snap.manualOpenSessionId}
           manualOpenUnavailable={snap.manualOpenUnavailable}
           onToggle={controller.toggle}
+          onRequestPermission={() => {
+            controller.toggle(true)
+          }}
           onTest={() => {
             controller.sendTest(t)
           }}
@@ -2391,9 +2454,47 @@ export function apply(ctx: ClientContextLike): void {
       )
     }
 
+    function ConnectedSettingsPage(): ReactElement {
+      const slot = useSyncExternalStore(
+        (listener) => {
+          settingsSlotListeners.add(listener)
+          return () => {
+            settingsSlotListeners.delete(listener)
+          }
+        },
+        () => activeSettingsSlot,
+        () => activeSettingsSlot,
+      )
+      return renderNotificationSurface(slot === SETTINGS_SECTION_SLOT ? 'settings-page' : 'row')
+    }
+
+    function ConnectedMainPage(): ReactElement {
+      return renderNotificationSurface('main-page')
+    }
+
     ctx.effect(
-      () => mountSettingsRowSlot(ctx.slots, ConnectedSettingsRow, { locale: NS }),
-      `${PLUGIN_ID}: settings slot`,
+      () =>
+        mountSettingsSectionSlot(ctx.slots, ConnectedSettingsPage, {
+          label: () => t('nav.label'),
+          iconComponent: NotificationBellIcon,
+          locale: NS,
+          onTargetChange: (slot) => {
+            activeSettingsSlot = slot
+            for (const listener of [...settingsSlotListeners]) {
+              listener()
+            }
+          },
+        }),
+      `${PLUGIN_ID}: settings section`,
+    )
+
+    ctx.effect(
+      () =>
+        mountMainNotificationPanel(ctx.slots, ConnectedMainPage, NotificationBellIcon, {
+          label: () => t('nav.label'),
+          locale: NS,
+        }),
+      `${PLUGIN_ID}: main panel`,
     )
   } catch (error) {
     console.warn(`[${PLUGIN_ID}] client mount failed`, error)

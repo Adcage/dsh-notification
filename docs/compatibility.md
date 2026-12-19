@@ -6,9 +6,9 @@
 
 | 字段 | 值 |
 | --- | --- |
-| 插件包名与版本 | `@adcage/dsh-notification@0.1.0-alpha.3` |
-| 打包产物 | `dist/release-0.1.0-alpha.3/adcage-dsh-notification-0.1.0-alpha.3.tgz` |
-| SHA-256 | `AB2DF56AC7E361B5FFD5FBC02D6429A90BC147AABEB782F59C8A3AC4282FC625` |
+| 插件包名与版本 | `@adcage/dsh-notification@0.1.0-alpha.4` |
+| 打包产物 | `dist/p55-0.1.0-alpha.4/adcage-dsh-notification-0.1.0-alpha.4.tgz` |
+| SHA-256 | `23E33CC41B46F04C683745BD10F54724A8D3C4DCF906965E9EC3362318A5DD02` |
 | 包内容检查（`tar -tf`） | 仅含发布文件：`lib/`、`cordis.patch.yml`、`package.json`、`README.md`、`LICENSE` |
 | 当前 `engines.dsh` 声明 | `0.2.3-alpha.3`（严格收敛到已实机验证的版本） |
 | 测试宿主环境 | Windows / PowerShell 7 / Node.js `v24.22.0` / pnpm `10.18.1` |
@@ -19,6 +19,7 @@
 
 | 插件版本 | DSH 确切版本 | 状态 | 已通过的能力（实测证据） | 已知限制 / 未覆盖项 | 验证日期 |
 | --- | --- | --- | --- | --- | --- |
+| `@adcage/dsh-notification@0.1.0-alpha.4` | `0.2.3-alpha.3` | **已验证**（Phase 05.5 独立界面与默认开启，Chrome 159 & Edge 159 双浏览器 CDP E2E） | 产物 `dist/p55-0.1.0-alpha.4/adcage-dsh-notification-0.1.0-alpha.4.tgz`（SHA-256 `23E33CC41B46F04C683745BD10F54724A8D3C4DCF906965E9EC3362318A5DD02`）；`pnpm check` 16 个测试文件 / 213 项全过；隔离 profile `p55-0.1.0-alpha.4` 真实 Chrome `159.0.8154.59` 与 Edge `159.0.4402.55` CDP E2E 各 **12/12 通过**（0 异常）：进入自动索权、主界面左侧独立“通知”入口与独立页、一键授权提示条、设置弹窗左侧独立“通知”导航且“通用设置”无重复行、授权后开箱默认开启并自动注册窄作用域 `/dsh-notification/sw.js`（无根作用域劫持）、不手动切开关直接发送测试通知成功、390px 暗浅色零溢出、手动关闭后刷新保留关闭态 | 有头模式 OS 托盘视觉弹窗待人工目视；HTTPS 穿透与安卓真机未测；多版本 DSH 实机安装交接 Phase 06 | 2026-12-20 |
 | `@adcage/dsh-notification@0.1.0-alpha.3` | `0.2.3-alpha.3` | **已验证**（npm 预览发布包 + 真实 Chrome 159 CDP 基线） | 产物 `adcage-dsh-notification-0.1.0-alpha.3.tgz`（SHA-256 `AB2DF56AC7E361B5FFD5FBC02D6429A90BC147AABEB782F59C8A3AC4282FC625`）含 `lib/`、`cordis.patch.yml`、`package.json`、`README.md`、`LICENSE`；`pnpm check` 15 个测试文件 / 195 项全过；隔离 profile `release-0.1.0-alpha.3` 组合行 `id: dsh-notification` + `name: '@adcage/dsh-notification'` 与真实 Chrome `159.0.8154.59` CDP E2E **13/13 通过**（0 异常） | 有头模式 OS 托盘视觉弹窗与真实模型对话切窗待人工目视确认；A07/A08 真实 HTTPS 穿透与安卓 Chrome 真机未测；P01 实机非 `owner` 访客账号受阻；多版本 DSH 实机安装交接 Phase 06 | 2026-12-20 |
 | `0.1.0-alpha.2` | `0.2.3-alpha.3` | **已验证**（T10 工程、隔离宿主与双浏览器 CDP 基线） | 产物 `dist/online-20261220-001919/dsh-notification-0.1.0-alpha.2.tgz`（SHA-256 `B8A938CD20447206B366EB6DCD182A786F993FD0C8D69D76548260E5E186912D`）仅含发布文件；`pnpm check` 15 个测试文件 / 195 项测试全过（0 失败 0 警告）；隔离环境 `online-20261220-001919`（回环 `127.0.0.1`）实测通过：唯一组合行 `id: dsh-notification`、`window.__DSH_BOOT__` 注入 `.volatile()` `Config` 全部默认值、`/plugins/??dsh-notification/client.js&rev=463896e2fa4f` HTTP 200（228,065 字节）、专用 SW `/dsh-notification/sw.js` HTTP 200（含合法头、标识 `dsh-notification-sw-v1`、零 `fetch`、零 `clients.claim`）、未授权 `/dsh-notification/context` 401、已认证 `context`/`test`/`poll`/`event-detail`/`session-access` 往返与非法字段拒绝；真实 Google Chrome `159.0.8154.59` 与 Microsoft Edge `159.0.4402.55` CDP E2E 各 **13/13 通过**（0 异常、原生设置弹窗与唯一可见通知行、拒权/授权/动态撤权/刷新保留、窄作用域 SW 注册零根劫持、A11 联动与 390px 暗浅色零溢出、双标签页测试通知零广播） | 有头模式 OS 托盘视觉弹窗与真实模型对话切窗待人工目视确认；A07/A08 真实 HTTPS 穿透与安卓 Chrome 真机未测；P01 实机非 `owner` 访客账号受阻于本地单所有者环境；多版本 DSH 实机安装交接 Phase 06 | 2026-12-20 |
 | `0.1.0-alpha.2` | `0.2.3-alpha.3` | **已验证**（Phase 01 桌面 Chrome 基线） | 产物 `dist/dsh-notification-0.1.0-alpha.2.tgz`（SHA-256 `1C379BAE2FFC3D03636809EEB77C66381D21AA9485FD93FB1E25052C041D7710`）：隔离安装、配置组合（唯一行）、重启保留、`window.__DSH_BOOT__` 注入、客户端 bundle HTTP 200、未授权 `401` 拒绝、已授权 `context`/`test` 往返、非法载荷拒绝、卸载无残留与重装恢复；真实 Chrome E2E 通过（原生“通知”分组唯一可见行、加载零索权、拒权文案、开启开关、测试通知构造、双标签页零广播、刷新保留、动态撤权禁用、390px 窄屏无溢出、0 运行时错误）；18/18 单元测试通过 | 安卓手机端 HTTPS 实测（F09）经用户确认暂缓；OS 托盘弹窗与 Edge 留待后续业务阶段人工实看 | 2026-12-19 |
