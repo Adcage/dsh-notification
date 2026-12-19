@@ -36,7 +36,8 @@ if (-not $fullIsolated.StartsWith($fullDevRoot + [System.IO.Path]::DirectorySepa
 
 if ([string]::IsNullOrWhiteSpace($Tarball)) {
   $pkg = Get-Content (Join-Path $repoRoot 'package.json') -Raw | ConvertFrom-Json
-  $Tarball = Join-Path $repoRoot ("dist/$($pkg.name)-$($pkg.version).tgz")
+  $packName = $pkg.name -replace '^@', '' -replace '/', '-'
+  $Tarball = Join-Path $repoRoot ("dist/$packName-$($pkg.version).tgz")
 }
 $tarballPath = (Resolve-Path $Tarball).Path
 $tarballHash = (Get-FileHash -LiteralPath $tarballPath -Algorithm SHA256).Hash

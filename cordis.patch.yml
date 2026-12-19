@@ -1,3 +1,3 @@
 - insert:
     - id: dsh-notification
-      name: 'dsh-notification'
+      name: '@adcage/dsh-notification'

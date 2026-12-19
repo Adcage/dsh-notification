@@ -48,13 +48,13 @@ function loadClientBundle(): { id: string; exports: Record<string, unknown> } {
 }
 
 describe('bundle verification', () => {
-  it('bundle_identity: manifest, patch row, host exports, and built files agree on dsh-notification', async () => {
+  it('bundle_identity: manifest, patch row, host exports, and built files agree on @adcage/dsh-notification', async () => {
     const manifest = readPackageManifest()
     const exportsMap = manifest.exports as Record<string, unknown> | undefined
     const dsh = manifest.dsh as { bundle?: { patch?: string }; client?: { platform?: string } } | undefined
     const files = manifest.files as string[] | undefined
 
-    expect(manifest.name).toBe('dsh-notification')
+    expect(manifest.name).toBe('@adcage/dsh-notification')
     expect(dsh?.bundle?.patch).toBe('./cordis.patch.yml')
     expect(dsh?.client?.platform).toBe('web')
     expect(exportsMap?.['.']).toBeDefined()
@@ -63,11 +63,12 @@ describe('bundle verification', () => {
     expect(exportsMap?.['./package.json']).toBe('./package.json')
     expect(files).toContain('lib')
     expect(files).toContain('cordis.patch.yml')
+    expect(files).toContain('LICENSE')
 
     expect(existsSync(PATCH_PATH), 'cordis.patch.yml must exist').toBe(true)
     const patchText = readFileSync(PATCH_PATH, 'utf8')
     expect(patchText).toMatch(/^\s*-\s*id:\s*dsh-notification\s*$/m)
-    expect(patchText).toMatch(/^\s*name:\s*['"]?dsh-notification['"]?\s*$/m)
+    expect(patchText).toMatch(/^\s*name:\s*['"]?@adcage\/dsh-notification['"]?\s*$/m)
 
     expect(existsSync(HOST_ENTRY_PATH), 'lib/index.js must exist before running bundle tests').toBe(true)
     const hostModule = (await import(new URL('lib/index.js', ROOT_DIR).href)) as Record<string, unknown>
@@ -78,7 +79,7 @@ describe('bundle verification', () => {
   it('client_factory: built client bundle registers under package name and materializes cleanly', () => {
     const { id, exports } = loadClientBundle()
 
-    expect(id).toBe('dsh-notification')
+    expect(id).toBe('@adcage/dsh-notification')
     expect(typeof exports.apply).toBe('function')
 
     const source = readFileSync(CLIENT_BUNDLE_PATH, 'utf8')

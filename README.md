@@ -1,6 +1,14 @@
-# dsh-notification
+# @adcage/dsh-notification
 
 DeepSeek Harness（DSH）独立会话通知插件。详细产品边界与兼容规范见 [docs/design.md](docs/design.md) 与 [AGENTS.md](AGENTS.md)，DSH 原生能力核对见 [docs/dsh-capabilities.md](docs/dsh-capabilities.md)，版本验证记录见 [docs/compatibility.md](docs/compatibility.md)。
+
+## 安装
+
+```bash
+dsh plugin --profile <your-profile> add @adcage/dsh-notification@alpha
+```
+
+或在 DSH 插件管理界面中安装 `@adcage/dsh-notification`（当前预览版已验证 DSH `0.2.3-alpha.3`）。
 
 ## 已实现能力
 
@@ -11,7 +19,7 @@ DeepSeek Harness（DSH）独立会话通知插件。详细产品边界与兼容�
 - **点击通知唯一导航**：优先激活已打开目标会话的标签页，其次在可用 DSH 页面中通过原生 `openSession` 切换，防止循环开页。
 - **原生设置与窄作用域通知脚本**：集成到“设置 → 通用 → 通知”分组，并按需提供 `/dsh-notification/sw.js` 专用通知脚本（零 `fetch` 拦截、不接管根作用域）。
 
-> 当前验证范围：已完成自动化全量检查（15 个测试文件 / 195 项测试）及隔离 DSH `0.2.3-alpha.3` 宿主验证；桌面系统托盘弹窗视觉、Edge、真实 HTTPS 穿透、安卓 Chrome 真机及多版本 DSH 实机安装尚待后续实测，详情见 [docs/compatibility.md](docs/compatibility.md)。
+> 当前验证范围：已完成自动化全量检查（15 个测试文件 / 195 项测试）、隔离 DSH `0.2.3-alpha.3` 宿主验证与真实 Chrome 159 / Edge 159 CDP 端到端实测（各 13/13 通过）；有头模式 OS 系统托盘视觉、真实 HTTPS 穿透、安卓 Chrome 真机及多版本 DSH 实机安装尚待后续实测，详情见 [docs/compatibility.md](docs/compatibility.md)。
 
 ## 常用命令
 

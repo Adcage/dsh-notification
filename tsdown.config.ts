@@ -12,7 +12,7 @@ export default {
   deps: { neverBundle: ['react', 'react/jsx-runtime'] },
   outputOptions: {
     entryFileNames: 'client.js',
-    banner: 'window.__ModuleLoader__.load({ id: "dsh-notification", factory: (require) => {',
+    banner: 'window.__ModuleLoader__.load({ id: "@adcage/dsh-notification", factory: (require) => {',
     footer: 'return module.exports; } });',
     intro: 'var module = { exports: {} }; var exports = module.exports;',
   },
