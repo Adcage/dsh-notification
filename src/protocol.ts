@@ -24,6 +24,8 @@ export const RPC_ENDPOINTS = {
   PUSH_UNSUBSCRIBE: 'push-unsubscribe',
   PUSH_DEVICES: 'push-devices',
   ONLINE_ACK: 'online-ack',
+  EXTERNAL_CHANNELS: 'external-channels',
+  EXTERNAL_CHANNEL_TEST: 'external-channel-test',
 } as const
 
 export const NOTIFICATION_CONTEXT_KIND = 'notification-context'
@@ -36,6 +38,8 @@ export const NOTIFICATION_PUSH_SUBSCRIBE_KIND = 'notification-push-subscribe'
 export const NOTIFICATION_PUSH_UNSUBSCRIBE_KIND = 'notification-push-unsubscribe'
 export const NOTIFICATION_PUSH_DEVICES_KIND = 'notification-push-devices'
 export const NOTIFICATION_ONLINE_ACK_KIND = 'notification-online-ack'
+export const NOTIFICATION_EXTERNAL_CHANNELS_KIND = 'notification-external-channels'
+export const NOTIFICATION_EXTERNAL_CHANNEL_TEST_KIND = 'notification-external-channel-test'
 
 export const MAX_POLL_WAIT_MS = 30_000
 export const MAX_POLL_BATCH = 50
@@ -148,6 +152,30 @@ export interface NotificationOnlineAckRequest {
 export interface NotificationOnlineAckReply {
   readonly kind: typeof NOTIFICATION_ONLINE_ACK_KIND
   readonly accepted: boolean
+}
+
+export interface NotificationExternalChannelSummary {
+  readonly id: string
+  readonly preset: 'webhook' | 'feishu' | 'dingtalk' | 'wecom' | 'telegram'
+  readonly enabled: boolean
+  readonly privacyMode: 'status-only' | 'summary'
+  readonly configured: boolean
+}
+
+export interface NotificationExternalChannelsReply {
+  readonly kind: typeof NOTIFICATION_EXTERNAL_CHANNELS_KIND
+  readonly channels: readonly NotificationExternalChannelSummary[]
+}
+
+export interface NotificationExternalChannelTestRequest {
+  readonly channelId: string
+}
+
+export interface NotificationExternalChannelTestReply {
+  readonly kind: typeof NOTIFICATION_EXTERNAL_CHANNEL_TEST_KIND
+  readonly channelId: string
+  readonly ok: boolean
+  readonly errorCode?: string
 }
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
@@ -599,4 +627,67 @@ export function parseOnlineAckReply(value: unknown): NotificationOnlineAckReply 
   if (value.kind !== NOTIFICATION_ONLINE_ACK_KIND) return undefined
   if (typeof value.accepted !== 'boolean') return undefined
   return { kind: NOTIFICATION_ONLINE_ACK_KIND, accepted: value.accepted }
+}
+
+const CHANNEL_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/
+const EXTERNAL_PRESETS = new Set<string>(['webhook', 'feishu', 'dingtalk', 'wecom', 'telegram'])
+const EXTERNAL_PRIVACY_MODES = new Set<string>(['status-only', 'summary'])
+
+export function parseExternalChannelTestRequest(
+  payload: unknown,
+): { ok: true; value: NotificationExternalChannelTestRequest } | { ok: false; reason: string } {
+  if (!isPlainRecord(payload)) return { ok: false, reason: 'payload must be a plain object' }
+  const keys = Object.keys(payload)
+  if (keys.length !== 1 || keys[0] !== 'channelId') {
+    return { ok: false, reason: 'external-channel-test requires only channelId' }
+  }
+  if (typeof payload.channelId !== 'string' || !CHANNEL_ID_PATTERN.test(payload.channelId)) {
+    return { ok: false, reason: 'invalid channelId' }
+  }
+  return { ok: true, value: { channelId: payload.channelId } }
+}
+
+export function parseExternalChannelsReply(value: unknown): NotificationExternalChannelsReply | undefined {
+  if (!isPlainRecord(value)) return undefined
+  if (Object.keys(value).length !== 2) return undefined
+  if (value.kind !== NOTIFICATION_EXTERNAL_CHANNELS_KIND) return undefined
+  if (!Array.isArray(value.channels) || value.channels.length > 50) return undefined
+  const channels: NotificationExternalChannelSummary[] = []
+  for (const item of value.channels) {
+    if (!isPlainRecord(item)) return undefined
+    if (Object.keys(item).length !== 5) return undefined
+    if (typeof item.id !== 'string' || !CHANNEL_ID_PATTERN.test(item.id)) return undefined
+    if (typeof item.preset !== 'string' || !EXTERNAL_PRESETS.has(item.preset)) return undefined
+    if (typeof item.enabled !== 'boolean') return undefined
+    if (typeof item.privacyMode !== 'string' || !EXTERNAL_PRIVACY_MODES.has(item.privacyMode)) return undefined
+    if (typeof item.configured !== 'boolean') return undefined
+    channels.push({
+      id: item.id,
+      preset: item.preset as NotificationExternalChannelSummary['preset'],
+      enabled: item.enabled,
+      privacyMode: item.privacyMode as NotificationExternalChannelSummary['privacyMode'],
+      configured: item.configured,
+    })
+  }
+  return { kind: NOTIFICATION_EXTERNAL_CHANNELS_KIND, channels }
+}
+
+export function parseExternalChannelTestReply(
+  value: unknown,
+  expectedChannelId?: string,
+): NotificationExternalChannelTestReply | undefined {
+  if (!isPlainRecord(value)) return undefined
+  if (value.kind !== NOTIFICATION_EXTERNAL_CHANNEL_TEST_KIND) return undefined
+  if (typeof value.channelId !== 'string' || !CHANNEL_ID_PATTERN.test(value.channelId)) return undefined
+  if (expectedChannelId !== undefined && value.channelId !== expectedChannelId) return undefined
+  if (typeof value.ok !== 'boolean') return undefined
+  if (value.errorCode !== undefined && (typeof value.errorCode !== 'string' || value.errorCode.length > 64)) {
+    return undefined
+  }
+  return {
+    kind: NOTIFICATION_EXTERNAL_CHANNEL_TEST_KIND,
+    channelId: value.channelId,
+    ok: value.ok,
+    ...(value.errorCode === undefined ? {} : { errorCode: value.errorCode }),
+  }
 }

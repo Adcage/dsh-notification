@@ -35,6 +35,8 @@ import {
   RPC_CHANNEL,
   RPC_ENDPOINTS,
   parseEventDetailReply,
+  parseExternalChannelTestReply,
+  parseExternalChannelsReply,
   parsePollReply,
   parsePushDevicesReply,
   parsePushSubscribeReply,
@@ -42,6 +44,7 @@ import {
   parsePushVapidReply,
   parseSessionAccessReply,
   type NotificationEventDetailRequest,
+  type NotificationExternalChannelSummary,
   type NotificationPushDeviceSummary,
   type OnlineAckOutcomeWire,
 } from '../protocol.ts'
@@ -52,6 +55,12 @@ import {
   type BrowserNotificationEnv,
   type NotificationClickPayload as BrowserNotificationClickPayload,
 } from './browser-notification.ts'
+import {
+  detectPwaCoexistence,
+  dismissPwaRecommendation,
+  readPwaRecommendationDismissed,
+  shouldShowPwaRecommendation,
+} from './pwa-coexistence.ts'
 import {
   buildPushDeviceLabel,
   getBrowserPushSubscription,
@@ -278,6 +287,9 @@ export interface ControllerSnapshot {
   readonly currentDeviceId: string | null
   readonly soundFeedbackKey: NotificationLocaleKey | null
   readonly notificationHistory: readonly NotificationHistoryEntry[]
+  readonly externalChannels: readonly NotificationExternalChannelSummary[]
+  readonly externalTestStatusKey: NotificationLocaleKey | null
+  readonly showPwaRecommendation: boolean
 }
 
 export interface DeviceNotificationControllerOptions {
@@ -643,6 +655,9 @@ export class DeviceNotificationController {
       currentDeviceId: null,
       soundFeedbackKey: null,
       notificationHistory: [],
+      externalChannels: [],
+      externalTestStatusKey: null,
+      showPwaRecommendation: false,
     }
 
     this.permissionCoordinator = new PermissionRequestCoordinator({
@@ -880,13 +895,83 @@ export class DeviceNotificationController {
 
     const deviceId = getOrCreateDeviceId(storage ?? null, origin, scopeKey)
     const initialHistory = readNotificationHistory(origin, scopeKey, storage ?? null)
+    const pwaDismissed = readPwaRecommendationDismissed(origin, scopeKey, storage ?? null)
     this.update({
       currentDeviceId: deviceId,
       pushSupported: getWebPushSupportStatus() === 'supported',
       notificationHistory: initialHistory,
       soundFeedbackKey: null,
+      externalTestStatusKey: null,
+      showPwaRecommendation: shouldShowPwaRecommendation({
+        pwaDetected: false,
+        dismissed: pwaDismissed,
+        surface: 'main-page',
+      }),
     })
     void this.refreshPushState()
+    void this.refreshExternalChannels()
+    void this.refreshPwaCoexistence(origin, scopeKey)
+  }
+
+  private async refreshPwaCoexistence(origin: string, scopeKey: string): Promise<void> {
+    try {
+      const detection = await detectPwaCoexistence({ origin })
+      if (this.disposed || this.snapshot.scopeKey !== scopeKey) return
+      const dismissed = readPwaRecommendationDismissed(
+        origin,
+        scopeKey,
+        this.resolveStorage() ?? null,
+      )
+      this.update({
+        showPwaRecommendation: shouldShowPwaRecommendation({
+          pwaDetected: detection.pwaDetected,
+          dismissed,
+          surface: 'main-page',
+        }),
+      })
+    } catch {
+      // Never throw during optional coexistence detection.
+    }
+  }
+
+  dismissPwaHint(): void {
+    const scopeKey = this.snapshot.scopeKey
+    if (!scopeKey || this.disposed) return
+    dismissPwaRecommendation(this.resolveOrigin(), scopeKey, this.resolveStorage() ?? null)
+    this.update({ showPwaRecommendation: false })
+  }
+
+  async refreshExternalChannels(): Promise<void> {
+    if (this.disposed || !this.rpc || !this.snapshot.scopeKey) return
+    try {
+      const res = await this.rpc.call(RPC_CHANNEL, RPC_ENDPOINTS.EXTERNAL_CHANNELS, {})
+      const parsed = res.ok ? parseExternalChannelsReply(res.value) : undefined
+      if (parsed && !this.disposed) {
+        this.update({ externalChannels: parsed.channels })
+      }
+    } catch {
+      // External channels are optional; ignore errors cleanly.
+    }
+  }
+
+  async testExternalChannel(channelId: string): Promise<void> {
+    if (this.disposed || !this.rpc) return
+    this.update({ externalTestStatusKey: null })
+    try {
+      const res = await this.rpc.call(RPC_CHANNEL, RPC_ENDPOINTS.EXTERNAL_CHANNEL_TEST, {
+        channelId,
+      })
+      const parsed = res.ok ? parseExternalChannelTestReply(res.value, channelId) : undefined
+      if (!this.disposed) {
+        this.update({
+          externalTestStatusKey: parsed?.ok ? 'external.status.sent' : 'external.status.failed',
+        })
+      }
+    } catch {
+      if (!this.disposed) {
+        this.update({ externalTestStatusKey: 'external.status.failed' })
+      }
+    }
   }
 
   async previewSound(): Promise<void> {
@@ -2741,6 +2826,17 @@ export function apply(ctx: ClientContextLike): void {
           }}
           onOpenHistorySession={(sessionId) => {
             void controller.manualOpenSession(sessionId)
+          }}
+          externalChannels={snap.externalChannels}
+          externalTestStatusMessage={
+            snap.externalTestStatusKey ? t(snap.externalTestStatusKey) : null
+          }
+          onTestExternalChannel={(channelId) => {
+            void controller.testExternalChannel(channelId)
+          }}
+          showPwaRecommendation={snap.showPwaRecommendation}
+          onDismissPwaRecommendation={() => {
+            controller.dismissPwaHint()
           }}
           t={t}
         />

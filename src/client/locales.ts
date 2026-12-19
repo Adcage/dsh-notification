@@ -142,6 +142,16 @@ export const en = {
   'history.empty': 'No recent notifications yet.',
   'history.clearButton': 'Clear history',
   'history.openSession': 'Open session',
+  'external.sectionTitle': 'External channels',
+  'external.description': 'Optional host-side webhooks and chat bots (off by default; secrets never leave the host).',
+  'external.empty': 'No external notification channels configured on the host.',
+  'external.testButton': 'Send test',
+  'external.status.sent': 'External test notification sent.',
+  'external.status.failed': 'External test notification failed. Check host configuration.',
+  'related.sectionTitle': 'Related plugins',
+  'related.pwaTitle': 'Installable app experience (PWA)',
+  'related.pwaDesc': 'Notifications work independently without PWA. If you also want an installable home-screen icon, you can pair an independent PWA plugin.',
+  'related.dismissButton': 'Dismiss',
 } as const
 
 export const zh: Record<keyof typeof en, string> = {
@@ -283,6 +293,16 @@ export const zh: Record<keyof typeof en, string> = {
   'history.empty': '暂无最近通知记录。',
   'history.clearButton': '清空记录',
   'history.openSession': '打开会话',
+  'external.sectionTitle': '外部通知渠道',
+  'external.description': '可选的宿主侧 Webhook / 即时通讯机器人（默认关闭，凭据仅保存在宿主，不会回传浏览器）。',
+  'external.empty': '宿主尚未配置外部通知渠道。',
+  'external.testButton': '发送测试',
+  'external.status.sent': '已向该外部渠道发送测试通知。',
+  'external.status.failed': '外部渠道测试发送失败，请检查宿主配置。',
+  'related.sectionTitle': '相关插件',
+  'related.pwaTitle': '桌面/手机安装体验（PWA）',
+  'related.pwaDesc': '通知插件可完全独立运行。如果你还希望把 DSH 添加到主屏幕作为独立应用使用，可按需搭配独立的 PWA 插件。',
+  'related.dismissButton': '不再显示',
 }
 
 export type NotificationLocaleKey = keyof typeof en

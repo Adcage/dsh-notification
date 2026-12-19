@@ -16,6 +16,11 @@ import type { Context, Fiber } from '@deepseek-ai/cordis'
 import type { ConnectionRpcHandler, ConnectionRpcHandlerResult } from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import z from '@deepseek-ai/schemastery'
+import {
+  ExternalChannelDispatcher,
+  createExternalChannelAdapter,
+  type ExternalChannelConfig,
+} from './host/external-channels.ts'
 import { createNotificationWorkerRoute } from './host/notification-worker.ts'
 import { PushCoordinator } from './host/push-coordinator.ts'
 import { PushSubscriptionStore } from './host/push-subscriptions.ts'
@@ -42,6 +47,8 @@ import {
   NOTIFICATION_CONTEXT_KIND,
   NOTIFICATION_EVENTS_KIND,
   NOTIFICATION_EVENT_DETAIL_KIND,
+  NOTIFICATION_EXTERNAL_CHANNELS_KIND,
+  NOTIFICATION_EXTERNAL_CHANNEL_TEST_KIND,
   NOTIFICATION_ONLINE_ACK_KIND,
   NOTIFICATION_PUSH_DEVICES_KIND,
   NOTIFICATION_PUSH_SUBSCRIBE_KIND,
@@ -55,6 +62,7 @@ import {
   parseContextRequest,
   parseEmptyPushRequest,
   parseEventDetailRequest,
+  parseExternalChannelTestRequest,
   parseOnlineAckRequest,
   parsePollRequest,
   parsePushSubscribeRequest,
@@ -67,7 +75,18 @@ export const name = PLUGIN_ID
 
 const eventMode = z.union(EVENT_NOTIFY_MODES)
 
-export const Config = z.object({
+const externalChannelSchema = z.object({
+  id: z.string(),
+  preset: z.union(['webhook', 'feishu', 'dingtalk', 'wecom', 'telegram'] as const).default('webhook'),
+  enabled: z.boolean().default(false),
+  url: z.string().role('secret').default(''),
+  secret: z.string().role('secret').default(''),
+  chatId: z.string().default(''),
+  privacyMode: z.union(['status-only', 'summary'] as const).default('status-only'),
+  allowPrivateNetwork: z.boolean().default(false),
+})
+
+export const Config: z<Record<string, unknown>> = z.object({
   when: z.union(NOTIFY_WHEN_VALUES).default('not-viewing-session').volatile(),
   showWorkspaceName: z.boolean().default(true).volatile(),
   showPreview: z.boolean().default(true).volatile(),
@@ -85,6 +104,7 @@ export const Config = z.object({
     })
     .default({ ...DEFAULT_EVENT_RULES })
     .volatile(),
+  externalChannels: z.array(externalChannelSchema).default([]).volatile(),
 })
 
 export interface MinimalPeer {
@@ -109,6 +129,8 @@ export interface HostRpcOptions {
   readonly pushCoordinator?: PushCoordinator
   /** Optional hook called when an authenticated peer is observed. */
   readonly onPrincipalSeen?: (principalKey: string, principal: Record<string, unknown>) => void
+  /** Optional external notification channel dispatcher. */
+  readonly externalDispatcher?: ExternalChannelDispatcher
 }
 
 interface SettingsServiceLike {
@@ -513,6 +535,56 @@ export function createNotificationRpcHandler(options: HostRpcOptions = {}): Mini
       }
     }
 
+    if (endpoint === RPC_ENDPOINTS.EXTERNAL_CHANNELS) {
+      const parsed = parseEmptyPushRequest(payload)
+      if (!parsed.ok) return rpcError('dsh-notification/invalid-request', parsed.reason)
+      if (peer.principal.kind !== 'owner') {
+        return {
+          ok: true,
+          value: {
+            kind: NOTIFICATION_EXTERNAL_CHANNELS_KIND,
+            channels: [],
+          },
+        }
+      }
+      return {
+        ok: true,
+        value: {
+          kind: NOTIFICATION_EXTERNAL_CHANNELS_KIND,
+          channels: options.externalDispatcher?.listPublicSummaries() ?? [],
+        },
+      }
+    }
+
+    if (endpoint === RPC_ENDPOINTS.EXTERNAL_CHANNEL_TEST) {
+      const parsed = parseExternalChannelTestRequest(payload)
+      if (!parsed.ok) return rpcError('dsh-notification/invalid-request', parsed.reason)
+      if (peer.principal.kind !== 'owner') {
+        return rpcError('dsh-notification/forbidden', 'owner access is required')
+      }
+      if (!options.externalDispatcher) {
+        return {
+          ok: true,
+          value: {
+            kind: NOTIFICATION_EXTERNAL_CHANNEL_TEST_KIND,
+            channelId: parsed.value.channelId,
+            ok: false,
+            errorCode: 'not-found',
+          },
+        }
+      }
+      const res = await options.externalDispatcher.testChannel(parsed.value.channelId)
+      return {
+        ok: true,
+        value: {
+          kind: NOTIFICATION_EXTERNAL_CHANNEL_TEST_KIND,
+          channelId: parsed.value.channelId,
+          ok: res.ok,
+          ...(res.errorCode === undefined ? {} : { errorCode: res.errorCode }),
+        },
+      }
+    }
+
     return rpcError('dsh-notification/not-found', `unknown endpoint: ${endpoint}`)
   }
 }
@@ -523,7 +595,7 @@ export function createNotificationRpcHandler(options: HostRpcOptions = {}): Mini
  * respective optional host services are available. Profiles without a web
  * server (e.g. TUI/headless/Electron) stay unaffected.
  */
-export function apply(ctx: Context): void {
+export function apply(ctx: Context, config?: Record<string, unknown>): void {
   const instanceSalt = process.env.DSH_HOME || homedir()
 
   // Suppress DSH's auto-generated settings form; the custom settings UI owns presentation.
@@ -711,25 +783,82 @@ export function apply(ctx: Context): void {
   const ownerPrincipal: Record<string, unknown> = { kind: 'owner' }
   knownPrincipals.set(computeScopeKey(ownerPrincipal, instanceSalt), ownerPrincipal)
 
+  const readVolatile = <T,>(field: unknown, fallback: T): T => {
+    if (field && typeof field === 'object' && typeof (field as { get?: unknown }).get === 'function') {
+      try {
+        return (field as { get: () => T }).get()
+      } catch {
+        return fallback
+      }
+    }
+    return field === undefined ? fallback : (field as T)
+  }
+
+  const buildExternalDispatcher = (): ExternalChannelDispatcher => {
+    const rawList = readVolatile<readonly ExternalChannelConfig[]>(config?.externalChannels, [])
+    const adapters = Array.isArray(rawList)
+      ? rawList
+          .filter((entry) => entry && typeof entry === 'object' && typeof entry.id === 'string')
+          .map((entry) =>
+            createExternalChannelAdapter({
+              id: entry.id,
+              preset: entry.preset ?? 'webhook',
+              enabled: entry.enabled === true,
+              url: typeof entry.url === 'string' ? entry.url : '',
+              ...(typeof entry.secret === 'string' && entry.secret.length > 0
+                ? { secret: entry.secret }
+                : {}),
+              ...(typeof entry.chatId === 'string' && entry.chatId.length > 0
+                ? { chatId: entry.chatId }
+                : {}),
+              privacyMode: entry.privacyMode === 'summary' ? 'summary' : 'status-only',
+              allowPrivateNetwork: entry.allowPrivateNetwork === true,
+            }),
+          )
+      : []
+    return new ExternalChannelDispatcher(adapters)
+  }
+
+  const externalDispatcher = buildExternalDispatcher()
+
   const tracker = new HostNotificationEventTracker({
     instanceKey: computeInstanceKey(instanceSalt),
     remoteAccess: dynamicRemoteAccess,
     resolveSessionMeta,
     onEventRecorded: (recorded) => {
+      const hideContentGlobal = readVolatile<boolean>(config?.hideContent, false) === true
+      const preview =
+        recorded.rawFinalText !== undefined
+          ? formatPreviewText(recorded.rawFinalText, DEFAULT_PREVIEW_LENGTH)
+          : undefined
       for (const [principalKey, principal] of knownPrincipals) {
         if (pushSubscriptionStore.listSubscriptions(principalKey).length === 0) continue
-        const preview =
-          recorded.rawFinalText !== undefined
-            ? formatPreviewText(recorded.rawFinalText, DEFAULT_PREVIEW_LENGTH)
-            : undefined
         pushCoordinator.scheduleEventPush({
           principalKey,
           principal,
           event: recorded.event,
+          hideContentGlobal,
           ...(recorded.rawTitle === undefined ? {} : { sessionTitle: recorded.rawTitle }),
           ...(recorded.rawWorkspaceName === undefined ? {} : { workspaceName: recorded.rawWorkspaceName }),
           ...(preview === undefined ? {} : { preview }),
         })
+      }
+      if (externalDispatcher.listPublicSummaries().some((c) => c.enabled)) {
+        void externalDispatcher
+          .dispatch(
+            {
+              ...recorded.event,
+              ...(recorded.rawTitle === undefined ? {} : { title: recorded.rawTitle }),
+              ...(recorded.rawWorkspaceName === undefined
+                ? {}
+                : { workspaceName: recorded.rawWorkspaceName }),
+              ...(preview === undefined ? {} : { preview }),
+            },
+            { hideContentGlobal },
+          )
+          .catch(() => {
+            // External channel failures never affect local notifications or host stability.
+          })
       }
     },
   })
@@ -871,6 +1000,7 @@ export function apply(ctx: Context): void {
     onPrincipalSeen: (key, principal) => {
       knownPrincipals.set(key, principal)
     },
+    externalDispatcher,
   })
 
   ctx.inject(['connection', 'webServer'], (webCtx) => {

@@ -17,7 +17,10 @@ import {
   type NotifyWhen,
   type SharedNotificationDefaults,
 } from '../notification-policy.ts'
-import type { NotificationPushDeviceSummary } from '../protocol.ts'
+import type {
+  NotificationExternalChannelSummary,
+  NotificationPushDeviceSummary,
+} from '../protocol.ts'
 import { canSendDeviceNotification, type NotificationPermissionState } from './device-preference.ts'
 import type { NotificationLocaleKey, NotificationTranslate } from './locales.ts'
 import type { NotificationHistoryEntry } from './notification-history.ts'
@@ -84,6 +87,12 @@ export interface SettingsRowProps {
   readonly notificationHistory?: readonly NotificationHistoryEntry[]
   readonly onClearNotificationHistory?: () => void
   readonly onOpenHistorySession?: (sessionId: string) => void
+  /** Phase 09 external channels & dismissible related PWA hint (all optional). */
+  readonly externalChannels?: readonly NotificationExternalChannelSummary[]
+  readonly externalTestStatusMessage?: string | null
+  readonly onTestExternalChannel?: (channelId: string) => void
+  readonly showPwaRecommendation?: boolean
+  readonly onDismissPwaRecommendation?: () => void
 }
 
 const PREVIEW_LENGTH_PRESETS = [50, 100, 120, 200] as const
@@ -352,6 +361,11 @@ export function SettingsRow({
   notificationHistory,
   onClearNotificationHistory,
   onOpenHistorySession,
+  externalChannels,
+  externalTestStatusMessage = null,
+  onTestExternalChannel,
+  showPwaRecommendation = false,
+  onDismissPwaRecommendation,
 }: SettingsRowProps): ReactElement {
   const [eventsExpanded, setEventsExpanded] = useState(false)
   const [advancedExpanded, setAdvancedExpanded] = useState(false)
@@ -1463,6 +1477,69 @@ export function SettingsRow({
       </div>
     ) : null
 
+  const externalChannelsSection =
+    externalChannels !== undefined ? (
+      <div className="dsh-notif-subsection" data-section="external-channels">
+        <div className="dsh-notif-subsection-title">{t('external.sectionTitle')}</div>
+        <div className="dsh-notif-note">{t('external.description')}</div>
+        {externalTestStatusMessage && (
+          <div className="dsh-notif-status" role="status">
+            {externalTestStatusMessage}
+          </div>
+        )}
+        {externalChannels.length === 0 ? (
+          <div className="dsh-notif-note">{t('external.empty')}</div>
+        ) : (
+          <ul className="dsh-notif-diag-list">
+            {externalChannels.map((ch) => (
+              <li key={ch.id} className="dsh-notif-diag-item">
+                <div className="dsh-notif-field">
+                  <div className="dsh-notif-title-line">
+                    <span className="dsh-notif-label">{`${ch.id} (${ch.preset})`}</span>
+                  </div>
+                  {onTestExternalChannel && ch.configured && (
+                    <button
+                      type="button"
+                      className="dsh-notif-link-btn"
+                      data-test-external={ch.id}
+                      onClick={() => {
+                        onTestExternalChannel(ch.id)
+                      }}
+                    >
+                      {t('external.testButton')}
+                    </button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    ) : null
+
+  const relatedSection =
+    showPwaRecommendation && (variant === 'settings-page' || variant === 'main-page') ? (
+      <div className="dsh-notif-section" data-section="related-plugins">
+        <div className="dsh-notif-field">
+          <div className="dsh-notif-copy">
+            <div className="dsh-notif-title">{t('related.sectionTitle')}</div>
+            <div className="dsh-notif-label">{t('related.pwaTitle')}</div>
+            <div className="dsh-notif-desc">{t('related.pwaDesc')}</div>
+          </div>
+          {onDismissPwaRecommendation && (
+            <button
+              type="button"
+              className="dsh-notif-link-btn"
+              data-action="dismiss-pwa-hint"
+              onClick={onDismissPwaRecommendation}
+            >
+              {t('related.dismissButton')}
+            </button>
+          )}
+        </div>
+      </div>
+    ) : null
+
   if (variant === 'settings-page' || variant === 'main-page') {
     const pageClassName =
       variant === 'main-page' ? 'dsh-notif-page dsh-notif-page--main' : 'dsh-notif-page'
@@ -1482,7 +1559,11 @@ export function SettingsRow({
           {pushSection && <section className="dsh-notif-card">{pushSection}</section>}
           <section className="dsh-notif-card">{advancedSection}</section>
           {historySection && <section className="dsh-notif-card">{historySection}</section>}
-          <section className="dsh-notif-card">{moreSection}</section>
+          <section className="dsh-notif-card">
+            {moreSection}
+            {externalChannelsSection}
+          </section>
+          {relatedSection && <section className="dsh-notif-card">{relatedSection}</section>}
         </div>
       </div>
     )
