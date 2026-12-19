@@ -11,11 +11,14 @@
 
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
+import { join } from 'node:path'
 import type { Context, Fiber } from '@deepseek-ai/cordis'
 import type { ConnectionRpcHandler, ConnectionRpcHandlerResult } from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import z from '@deepseek-ai/schemastery'
 import { createNotificationWorkerRoute } from './host/notification-worker.ts'
+import { PushCoordinator } from './host/push-coordinator.ts'
+import { PushSubscriptionStore } from './host/push-subscriptions.ts'
 import {
   HostNotificationEventTracker,
   canPeerReadSession,
@@ -25,6 +28,7 @@ import {
   type RemoteAccessLike,
   type UserQuestionItemLike,
 } from './host/session-events.ts'
+import { VapidStore } from './host/vapid-store.ts'
 import { formatPreviewText } from './notification-content.ts'
 import { MAX_PREVIEW_LENGTH, MIN_PREVIEW_LENGTH } from './notification-event.ts'
 import {
@@ -38,14 +42,23 @@ import {
   NOTIFICATION_CONTEXT_KIND,
   NOTIFICATION_EVENTS_KIND,
   NOTIFICATION_EVENT_DETAIL_KIND,
+  NOTIFICATION_ONLINE_ACK_KIND,
+  NOTIFICATION_PUSH_DEVICES_KIND,
+  NOTIFICATION_PUSH_SUBSCRIBE_KIND,
+  NOTIFICATION_PUSH_UNSUBSCRIBE_KIND,
+  NOTIFICATION_PUSH_VAPID_KIND,
   NOTIFICATION_SESSION_ACCESS_KIND,
   NOTIFICATION_TEST_KIND,
   PLUGIN_ID,
   RPC_CHANNEL,
   RPC_ENDPOINTS,
   parseContextRequest,
+  parseEmptyPushRequest,
   parseEventDetailRequest,
+  parseOnlineAckRequest,
   parsePollRequest,
+  parsePushSubscribeRequest,
+  parsePushUnsubscribeRequest,
   parseSessionAccessRequest,
   parseTestRequest,
 } from './protocol.ts'
@@ -88,6 +101,14 @@ export interface HostRpcOptions {
   readonly remoteAccess?: RemoteAccessLike
   /** Optional synchronous session existence check for `session-access`. */
   readonly sessionExists?: (sessionId: string) => boolean
+  /** Optional VAPID store for Web Push public key queries. */
+  readonly vapidStore?: VapidStore
+  /** Optional principal-isolated Web Push subscription store. */
+  readonly pushSubscriptionStore?: PushSubscriptionStore
+  /** Optional online/push dedup coordinator. */
+  readonly pushCoordinator?: PushCoordinator
+  /** Optional hook called when an authenticated peer is observed. */
+  readonly onPrincipalSeen?: (principalKey: string, principal: Record<string, unknown>) => void
 }
 
 interface SettingsServiceLike {
@@ -271,15 +292,21 @@ export function createNotificationRpcHandler(options: HostRpcOptions = {}): Mini
       return rpcError('dsh-notification/unauthorized', 'authenticated peer is required')
     }
 
+    const principalKey = computeScopeKey(peer.principal, instanceSalt)
+    try {
+      options.onPrincipalSeen?.(principalKey, peer.principal)
+    } catch {
+      // Never fail RPC because of principal tracking.
+    }
+
     if (endpoint === RPC_ENDPOINTS.CONTEXT) {
       const parsed = parseContextRequest(payload)
       if (!parsed.ok) return rpcError('dsh-notification/invalid-request', parsed.reason)
-      const scopeKey = computeScopeKey(peer.principal, instanceSalt)
       return {
         ok: true,
         value: {
           kind: NOTIFICATION_CONTEXT_KIND,
-          scopeKey,
+          scopeKey: principalKey,
         },
       }
     }
@@ -382,6 +409,106 @@ export function createNotificationRpcHandler(options: HostRpcOptions = {}): Mini
           kind: NOTIFICATION_SESSION_ACCESS_KIND,
           sessionId: parsed.value.sessionId,
           allowed,
+        },
+      }
+    }
+
+    if (endpoint === RPC_ENDPOINTS.PUSH_VAPID_KEY) {
+      const parsed = parseEmptyPushRequest(payload)
+      if (!parsed.ok) return rpcError('dsh-notification/invalid-request', parsed.reason)
+      if (!options.vapidStore) {
+        return rpcError('dsh-notification/push-unavailable', 'background push is unavailable')
+      }
+      try {
+        const publicKey = await options.vapidStore.getPublicKey()
+        return {
+          ok: true,
+          value: {
+            kind: NOTIFICATION_PUSH_VAPID_KIND,
+            publicKey,
+          },
+        }
+      } catch {
+        return rpcError('dsh-notification/push-unavailable', 'unable to initialize push key')
+      }
+    }
+
+    if (endpoint === RPC_ENDPOINTS.PUSH_SUBSCRIBE) {
+      const parsed = parsePushSubscribeRequest(payload)
+      if (!parsed.ok) return rpcError('dsh-notification/invalid-request', parsed.reason)
+      if (!options.pushSubscriptionStore) {
+        return rpcError('dsh-notification/push-unavailable', 'background push is unavailable')
+      }
+      try {
+        options.pushSubscriptionStore.upsert(principalKey, parsed.value)
+        await options.pushSubscriptionStore.flush().catch(() => {})
+        return {
+          ok: true,
+          value: {
+            kind: NOTIFICATION_PUSH_SUBSCRIBE_KIND,
+            deviceId: parsed.value.deviceId,
+            subscribed: true,
+          },
+        }
+      } catch {
+        return rpcError('dsh-notification/invalid-request', 'invalid push subscription')
+      }
+    }
+
+    if (endpoint === RPC_ENDPOINTS.PUSH_UNSUBSCRIBE) {
+      const parsed = parsePushUnsubscribeRequest(payload)
+      if (!parsed.ok) return rpcError('dsh-notification/invalid-request', parsed.reason)
+      if (!options.pushSubscriptionStore) {
+        return rpcError('dsh-notification/push-unavailable', 'background push is unavailable')
+      }
+      const removed = options.pushSubscriptionStore.remove(principalKey, parsed.value.deviceId)
+      await options.pushSubscriptionStore.flush().catch(() => {})
+      return {
+        ok: true,
+        value: {
+          kind: NOTIFICATION_PUSH_UNSUBSCRIBE_KIND,
+          deviceId: parsed.value.deviceId,
+          removed,
+        },
+      }
+    }
+
+    if (endpoint === RPC_ENDPOINTS.PUSH_DEVICES) {
+      const parsed = parseEmptyPushRequest(payload)
+      if (!parsed.ok) return rpcError('dsh-notification/invalid-request', parsed.reason)
+      if (!options.pushSubscriptionStore) {
+        return {
+          ok: true,
+          value: {
+            kind: NOTIFICATION_PUSH_DEVICES_KIND,
+            devices: [],
+          },
+        }
+      }
+      return {
+        ok: true,
+        value: {
+          kind: NOTIFICATION_PUSH_DEVICES_KIND,
+          devices: options.pushSubscriptionStore.listDevices(principalKey),
+        },
+      }
+    }
+
+    if (endpoint === RPC_ENDPOINTS.ONLINE_ACK) {
+      const parsed = parseOnlineAckRequest(payload)
+      if (!parsed.ok) return rpcError('dsh-notification/invalid-request', parsed.reason)
+      options.pushSubscriptionStore?.touch(principalKey, parsed.value.deviceId)
+      options.pushCoordinator?.recordOnlineAck(
+        principalKey,
+        parsed.value.deviceId,
+        parsed.value.eventId,
+        parsed.value.outcome,
+      )
+      return {
+        ok: true,
+        value: {
+          kind: NOTIFICATION_ONLINE_ACK_KIND,
+          accepted: true,
         },
       }
     }
@@ -573,12 +700,52 @@ export function apply(ctx: Context): void {
     }
   }
 
+  const dataDir = join(instanceSalt, 'data', PLUGIN_ID)
+  const vapidStore = new VapidStore({ filePath: join(dataDir, 'vapid.json') })
+  const pushSubscriptionStore = new PushSubscriptionStore({
+    filePath: join(dataDir, 'push-subscriptions.json'),
+  })
+  void pushSubscriptionStore.load().catch(() => {})
+
+  const knownPrincipals = new Map<string, Record<string, unknown>>()
+  const ownerPrincipal: Record<string, unknown> = { kind: 'owner' }
+  knownPrincipals.set(computeScopeKey(ownerPrincipal, instanceSalt), ownerPrincipal)
+
   const tracker = new HostNotificationEventTracker({
     instanceKey: computeInstanceKey(instanceSalt),
     remoteAccess: dynamicRemoteAccess,
     resolveSessionMeta,
+    onEventRecorded: (recorded) => {
+      for (const [principalKey, principal] of knownPrincipals) {
+        if (pushSubscriptionStore.listSubscriptions(principalKey).length === 0) continue
+        const preview =
+          recorded.rawFinalText !== undefined
+            ? formatPreviewText(recorded.rawFinalText, DEFAULT_PREVIEW_LENGTH)
+            : undefined
+        pushCoordinator.scheduleEventPush({
+          principalKey,
+          principal,
+          event: recorded.event,
+          ...(recorded.rawTitle === undefined ? {} : { sessionTitle: recorded.rawTitle }),
+          ...(recorded.rawWorkspaceName === undefined ? {} : { workspaceName: recorded.rawWorkspaceName }),
+          ...(preview === undefined ? {} : { preview }),
+        })
+      }
+    },
   })
-  ctx.effect(() => () => tracker.dispose(), `${PLUGIN_ID}: tracker`)
+
+  const pushCoordinator = new PushCoordinator({
+    vapidStore,
+    subscriptionStore: pushSubscriptionStore,
+    canReadSession: (principal, sessionId, kind) =>
+      canPeerReadSession(principal, sessionId, kind, dynamicRemoteAccess),
+    isEventStillActive: (eventId) => tracker.isEventActive(eventId),
+  })
+
+  ctx.effect(() => () => {
+    pushCoordinator.dispose()
+    tracker.dispose()
+  }, `${PLUGIN_ID}: tracker`)
 
   // Passively subscribe to host session and wait events without blocking or mutating DSH.
   ctx.effect(() => {
@@ -698,6 +865,12 @@ export function apply(ctx: Context): void {
     tracker,
     remoteAccess: dynamicRemoteAccess,
     sessionExists,
+    vapidStore,
+    pushSubscriptionStore,
+    pushCoordinator,
+    onPrincipalSeen: (key, principal) => {
+      knownPrincipals.set(key, principal)
+    },
   })
 
   ctx.inject(['connection', 'webServer'], (webCtx) => {

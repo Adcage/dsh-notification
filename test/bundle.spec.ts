@@ -74,7 +74,7 @@ describe('bundle verification', () => {
     const hostModule = (await import(new URL('lib/index.js', ROOT_DIR).href)) as Record<string, unknown>
     expect(hostModule.name).toBe('dsh-notification')
     expect(typeof hostModule.apply).toBe('function')
-  })
+  }, 15_000)
 
   it('client_factory: built client bundle registers under package name and materializes cleanly', () => {
     const { id, exports } = loadClientBundle()

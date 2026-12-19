@@ -36,8 +36,14 @@ import {
   RPC_ENDPOINTS,
   parseEventDetailReply,
   parsePollReply,
+  parsePushDevicesReply,
+  parsePushSubscribeReply,
+  parsePushUnsubscribeReply,
+  parsePushVapidReply,
   parseSessionAccessReply,
   type NotificationEventDetailRequest,
+  type NotificationPushDeviceSummary,
+  type OnlineAckOutcomeWire,
 } from '../protocol.ts'
 import {
   NOTIFICATION_SW_CLICK_MESSAGE_TYPE,
@@ -46,6 +52,14 @@ import {
   type BrowserNotificationEnv,
   type NotificationClickPayload as BrowserNotificationClickPayload,
 } from './browser-notification.ts'
+import {
+  buildPushDeviceLabel,
+  getBrowserPushSubscription,
+  getOrCreateDeviceId,
+  getWebPushSupportStatus,
+  subscribeBrowserPush,
+  unsubscribeBrowserPush,
+} from './push-manager.ts'
 import {
   canSendDeviceNotification,
   getNotificationPermissionState,
@@ -111,6 +125,7 @@ const DEFAULT_POLL_BACKOFF_INITIAL_MS = 1_500
 const DEFAULT_POLL_BACKOFF_MAX_MS = 5_000
 const DEFAULT_PRESENCE_PROBE_MS = 30
 const DEFAULT_TAB_ACTION_ACK_MS = 300
+const NOTIFICATION_SW_PUSH_CHANGE_MESSAGE_TYPE = 'dsh-notification:sw-push-change'
 
 export interface LocaleService {
   register(namespace: string, dictionaries: { en: typeof en; zh: typeof zh }): () => void
@@ -248,6 +263,12 @@ export interface ControllerSnapshot {
   readonly diagnostics: readonly NotificationDiagnosticEntry[]
   readonly manualOpenSessionId: string | null
   readonly manualOpenUnavailable: boolean
+  readonly pushSupported: boolean
+  readonly pushSubscribed: boolean
+  readonly pushBusy: boolean
+  readonly pushStatusKey: NotificationLocaleKey | null
+  readonly pushDevices: readonly NotificationPushDeviceSummary[]
+  readonly currentDeviceId: string | null
 }
 
 export interface DeviceNotificationControllerOptions {
@@ -604,6 +625,12 @@ export class DeviceNotificationController {
       diagnostics: [],
       manualOpenSessionId: null,
       manualOpenUnavailable: false,
+      pushSupported: getWebPushSupportStatus() === 'supported',
+      pushSubscribed: false,
+      pushBusy: false,
+      pushStatusKey: null,
+      pushDevices: [],
+      currentDeviceId: null,
     }
 
     this.permissionCoordinator = new PermissionRequestCoordinator({
@@ -837,6 +864,161 @@ export class DeviceNotificationController {
     })
 
     this.resetPendingObserverBaseline(scopeKey)
+
+    const deviceId = getOrCreateDeviceId(storage ?? null, origin, scopeKey)
+    this.update({
+      currentDeviceId: deviceId,
+      pushSupported: getWebPushSupportStatus() === 'supported',
+    })
+    void this.refreshPushState()
+  }
+
+  private sendOnlineAck(eventId: string, outcome: OnlineAckOutcomeWire): void {
+    const rpc = this.rpc
+    const deviceId = this.snapshot.currentDeviceId
+    if (!rpc || !deviceId || this.disposed) return
+    void rpc
+      .call(RPC_CHANNEL, RPC_ENDPOINTS.ONLINE_ACK, { deviceId, eventId, outcome })
+      .catch(() => {
+        // Best-effort dedup ack; never interrupt local delivery.
+      })
+  }
+
+  async refreshPushState(): Promise<void> {
+    if (this.disposed || !this.rpc || !this.snapshot.scopeKey) return
+    const support = getWebPushSupportStatus() === 'supported'
+    let devices: readonly NotificationPushDeviceSummary[] = []
+    try {
+      const res = await this.rpc.call(RPC_CHANNEL, RPC_ENDPOINTS.PUSH_DEVICES, {})
+      const parsed = res.ok ? parsePushDevicesReply(res.value) : undefined
+      if (parsed) devices = parsed.devices
+    } catch {
+      // Ignore transient errors while refreshing device list.
+    }
+    if (this.disposed) return
+    const currentDeviceId = this.snapshot.currentDeviceId
+    const serverHasDevice = Boolean(
+      currentDeviceId && devices.some((d) => d.deviceId === currentDeviceId),
+    )
+    let localSubscribed = serverHasDevice
+    if (support && serverHasDevice) {
+      try {
+        const reg = await globalThis.navigator?.serviceWorker?.getRegistration?.('/dsh-notification/')
+        if (reg) {
+          const sub = await getBrowserPushSubscription(reg as never)
+          localSubscribed = Boolean(sub)
+        }
+      } catch {
+        // Keep server state if SW lookup is unavailable.
+      }
+    }
+    if (this.disposed) return
+    this.update({
+      pushSupported: support,
+      pushDevices: devices,
+      pushSubscribed: serverHasDevice && localSubscribed,
+    })
+  }
+
+  async toggleBackgroundPush(nextEnabled: boolean): Promise<void> {
+    if (this.disposed || this.snapshot.pushBusy) return
+    const rpc = this.rpc
+    const scopeKey = this.snapshot.scopeKey
+    const deviceId = this.snapshot.currentDeviceId
+    if (!rpc || !scopeKey || !deviceId) return
+
+    this.update({ pushBusy: true, pushStatusKey: null })
+    try {
+      if (!nextEnabled) {
+        try {
+          const reg = await globalThis.navigator?.serviceWorker?.getRegistration?.('/dsh-notification/')
+          if (reg) {
+            await unsubscribeBrowserPush(reg as never)
+          }
+        } catch {
+          // Proceed with host unsubscribe even if browser subscription was already cleared.
+        }
+        const res = await rpc.call(RPC_CHANNEL, RPC_ENDPOINTS.PUSH_UNSUBSCRIBE, { deviceId })
+        if (!res.ok || !parsePushUnsubscribeReply(res.value, deviceId)) {
+          this.update({ pushBusy: false, pushStatusKey: 'push.status.failed' })
+          return
+        }
+        this.update({ pushBusy: false, pushSubscribed: false, pushStatusKey: 'push.status.disabled' })
+        await this.refreshPushState()
+        return
+      }
+
+      if (getWebPushSupportStatus() !== 'supported') {
+        this.update({ pushBusy: false, pushSupported: false, pushStatusKey: 'push.status.failed' })
+        return
+      }
+
+      const workerResult = await ensureOwnedNotificationWorker(this.options.env)
+      if (!workerResult.ok) {
+        this.update({ pushBusy: false, pushStatusKey: 'push.status.failed' })
+        return
+      }
+
+      const vapidRes = await rpc.call(RPC_CHANNEL, RPC_ENDPOINTS.PUSH_VAPID_KEY, {})
+      const vapid = vapidRes.ok ? parsePushVapidReply(vapidRes.value) : undefined
+      if (!vapid) {
+        this.update({ pushBusy: false, pushStatusKey: 'push.status.failed' })
+        return
+      }
+
+      const subRes = await subscribeBrowserPush(workerResult.registration as never, vapid.publicKey)
+      if (!subRes.ok) {
+        this.update({ pushBusy: false, pushStatusKey: 'push.status.failed' })
+        return
+      }
+
+      const effective = resolveEffectiveNotificationPolicy(
+        this.snapshot.sharedDefaults,
+        this.snapshot.deviceOverrides,
+        { configReliable: this.snapshot.configReliable },
+      )
+      const saveRes = await rpc.call(RPC_CHANNEL, RPC_ENDPOINTS.PUSH_SUBSCRIBE, {
+        deviceId,
+        deviceLabel: buildPushDeviceLabel(globalThis.navigator?.userAgent),
+        endpoint: subRes.subscription.endpoint,
+        keys: subRes.subscription.keys,
+        allowContentWhenOffline: !effective.hideContent && this.snapshot.configReliable,
+      })
+      if (!saveRes.ok || !parsePushSubscribeReply(saveRes.value, deviceId)) {
+        this.update({ pushBusy: false, pushStatusKey: 'push.status.failed' })
+        return
+      }
+
+      this.update({ pushBusy: false, pushSubscribed: true, pushStatusKey: 'push.status.enabled' })
+      await this.refreshPushState()
+    } catch {
+      if (!this.disposed) {
+        this.update({ pushBusy: false, pushStatusKey: 'push.status.failed' })
+      }
+    }
+  }
+
+  async revokePushDevice(targetDeviceId: string): Promise<void> {
+    if (this.disposed || this.snapshot.pushBusy || !this.rpc) return
+    if (targetDeviceId === this.snapshot.currentDeviceId) {
+      await this.toggleBackgroundPush(false)
+      return
+    }
+    this.update({ pushBusy: true, pushStatusKey: null })
+    try {
+      await this.rpc.call(RPC_CHANNEL, RPC_ENDPOINTS.PUSH_UNSUBSCRIBE, { deviceId: targetDeviceId })
+      this.update({ pushBusy: false })
+      await this.refreshPushState()
+    } catch {
+      if (!this.disposed) {
+        this.update({ pushBusy: false, pushStatusKey: 'push.status.failed' })
+      }
+    }
+  }
+
+  async handlePushSubscriptionChange(): Promise<void> {
+    if (this.disposed || !this.snapshot.pushSubscribed) return
+    await this.toggleBackgroundPush(true)
   }
 
   private resetPendingObserverBaseline(scopeKey: string | undefined): void {
@@ -1324,6 +1506,10 @@ export class DeviceNotificationController {
     })
 
     if (!decision.deliver) {
+      this.sendOnlineAck(
+        event.eventId,
+        decision.outcome === 'expired' ? 'expired' : 'suppressed',
+      )
       this.appendDiagnostic({
         time: this.now(),
         kind: event.kind,
@@ -1404,6 +1590,7 @@ export class DeviceNotificationController {
             ? parseEventDetailReply(detailRes.value, event.eventId)
             : undefined
           if (!detail || !detail.active) {
+            this.sendOnlineAck(event.eventId, 'expired')
             this.appendDiagnostic({
               time: this.now(),
               kind: event.kind,
@@ -1490,6 +1677,7 @@ export class DeviceNotificationController {
         )
 
         if (shown.ok) {
+          this.sendOnlineAck(event.eventId, 'system-requested')
           this.appendDiagnostic({
             time: this.now(),
             kind: event.kind,
@@ -2242,7 +2430,12 @@ export function apply(ctx: ClientContextLike): void {
       if (!sw || typeof sw.addEventListener !== 'function') return
       const onMessage = (event: MessageEvent) => {
         const data = event?.data as { type?: unknown; payload?: unknown } | undefined
-        if (!data || data.type !== NOTIFICATION_SW_CLICK_MESSAGE_TYPE) return
+        if (!data) return
+        if (data.type === NOTIFICATION_SW_PUSH_CHANGE_MESSAGE_TYPE) {
+          void controller.handlePushSubscriptionChange()
+          return
+        }
+        if (data.type !== NOTIFICATION_SW_CLICK_MESSAGE_TYPE) return
         if (!data.payload || typeof data.payload !== 'object') return
         void controller.handleNotificationClick(data.payload as RouterClickPayload)
       }
@@ -2449,6 +2642,18 @@ export function apply(ctx: ClientContextLike): void {
             void controller.manualOpenSession(sessionId)
           }}
           onDismissManualOpen={controller.dismissManualOpen}
+          pushSupported={snap.pushSupported}
+          pushSubscribed={snap.pushSubscribed}
+          pushBusy={snap.pushBusy}
+          pushStatusMessage={snap.pushStatusKey ? t(snap.pushStatusKey) : null}
+          pushDevices={snap.pushDevices}
+          currentDeviceId={snap.currentDeviceId}
+          onToggleBackgroundPush={(next) => {
+            void controller.toggleBackgroundPush(next)
+          }}
+          onRevokePushDevice={(deviceId) => {
+            void controller.revokePushDevice(deviceId)
+          }}
           t={t}
         />
       )

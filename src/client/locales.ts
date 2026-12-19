@@ -96,6 +96,19 @@ export const en = {
   'diagnostics.reason.manual-open': 'The browser did not switch windows automatically. You can open the session here.',
   'diagnostics.reason.mutex-degraded': 'This browser lacks cross-tab locking; multi-tab duplicate prevention is limited.',
   'diagnostics.reason.unknown': 'Could not complete due to an unknown reason.',
+  'push.sectionTitle': 'Background notifications',
+  'push.toggleLabel': 'Keep notifying after closing the page',
+  'push.toggleDesc': 'Receive reminders even when the tab is closed or your phone is locked.',
+  'push.limitHint': 'You may not receive notifications if the browser is completely quit or restricted in the background.',
+  'push.offlinePrivacyNote': 'When offline and privacy settings cannot be confirmed, only a generic reminder is shown.',
+  'push.unsupported': 'This browser or address does not support background notifications (HTTPS or localhost required).',
+  'push.devicesTitle': 'Devices with background notifications',
+  'push.devicesEmpty': 'No devices have enabled background notifications yet.',
+  'push.thisDeviceBadge': 'Current device',
+  'push.revokeButton': 'Remove',
+  'push.status.enabled': 'Background notifications are active on this device.',
+  'push.status.disabled': 'Background notifications turned off for this device.',
+  'push.status.failed': 'Could not update background notifications. Please try again.',
 } as const
 
 export const zh: Record<keyof typeof en, string> = {
@@ -191,6 +204,19 @@ export const zh: Record<keyof typeof en, string> = {
   'diagnostics.reason.manual-open': '浏览器未自动切换窗口，你可以直接在此打开会话。',
   'diagnostics.reason.mutex-degraded': '当前浏览器缺少跨标签页互斥能力，多标签页去重已降级。',
   'diagnostics.reason.unknown': '因未知原因未完成提醒。',
+  'push.sectionTitle': '后台通知',
+  'push.toggleLabel': '关闭网页后也接收通知',
+  'push.toggleDesc': '关闭标签页或手机锁屏后，仍尝试发送系统提醒。',
+  'push.limitHint': '完全退出浏览器或系统限制后台运行时，可能收不到通知。',
+  'push.offlinePrivacyNote': '离线且无法确认隐私设置时，只发送不含会话内容的通用提醒。',
+  'push.unsupported': '当前浏览器或访问地址不支持后台通知（需要 HTTPS 或本机地址）。',
+  'push.devicesTitle': '已开启后台通知的设备',
+  'push.devicesEmpty': '还没有设备开启后台通知。',
+  'push.thisDeviceBadge': '当前设备',
+  'push.revokeButton': '移除',
+  'push.status.enabled': '此设备已开启关闭网页后接收通知。',
+  'push.status.disabled': '已关闭此设备的后台通知。',
+  'push.status.failed': '更新后台通知失败，请稍后重试。',
 }
 
 export type NotificationLocaleKey = keyof typeof en

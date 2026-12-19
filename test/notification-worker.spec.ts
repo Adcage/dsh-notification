@@ -3,6 +3,7 @@ import {
   NOTIFICATION_SW_CLICK_MESSAGE_TYPE,
   NOTIFICATION_SW_MARKER,
   NOTIFICATION_SW_PATH,
+  NOTIFICATION_SW_PUSH_CHANGE_MESSAGE_TYPE,
   NOTIFICATION_SW_SCOPE,
   buildNotificationWorkerScript,
   createNotificationWorkerRoute,
@@ -20,6 +21,7 @@ function runWorkerScript(options?: {
   origin?: string
   clients?: MockWindowClient[]
   openWindow?: ReturnType<typeof vi.fn>
+  showNotification?: ReturnType<typeof vi.fn>
 }) {
   const origin = options?.origin ?? 'https://dsh.example'
   const listeners = new Map<string, Array<(event: unknown) => void>>()
@@ -27,10 +29,14 @@ function runWorkerScript(options?: {
   const claim = vi.fn().mockResolvedValue(undefined)
   const matchAll = vi.fn().mockResolvedValue(options?.clients ?? [])
   const openWindow = options?.openWindow ?? vi.fn().mockResolvedValue(null)
+  const showNotification = options?.showNotification ?? vi.fn().mockResolvedValue(undefined)
 
   const mockSelf = {
     location: { origin, href: `${origin}${NOTIFICATION_SW_PATH}` },
     skipWaiting,
+    registration: {
+      showNotification,
+    },
     clients: {
       claim,
       matchAll,
@@ -69,38 +75,42 @@ function runWorkerScript(options?: {
     claim,
     matchAll,
     openWindow,
+    showNotification,
     dispatch,
   }
 }
 
 describe('T07: host notification service worker script and route', () => {
-  it('exports the narrow worker path, scope, and marker constants', () => {
+  it('exports the narrow worker path, scope, marker, and message type constants', () => {
     expect(NOTIFICATION_SW_PATH).toBe('/dsh-notification/sw.js')
     expect(NOTIFICATION_SW_SCOPE).toBe('/dsh-notification/')
     expect(NOTIFICATION_SW_MARKER).toBe('dsh-notification-sw-v1')
+    expect(NOTIFICATION_SW_CLICK_MESSAGE_TYPE).toBe('dsh-notification:sw-click')
+    expect(NOTIFICATION_SW_PUSH_CHANGE_MESSAGE_TYPE).toBe('dsh-notification:sw-push-change')
   })
 
-  it('generates syntactically valid JS containing marker and strictly excluding fetch, caches, claim, and push', () => {
+  it('generates syntactically valid JS containing marker and strictly excluding fetch, caches, claim, and pushManager', () => {
     const script = buildNotificationWorkerScript()
 
     expect(script).toContain(`/* ${NOTIFICATION_SW_MARKER} */`)
     expect(() => new Function(script)).not.toThrow()
 
-    // P04 strict boundaries: no fetch interception, no Cache Storage, no clients.claim, no Web Push
+    // Strict boundaries: no fetch interception, no Cache Storage, no clients.claim, no pushManager inside SW
     expect(script).not.toMatch(/\bfetch\b/i)
     expect(script).not.toMatch(/\bcaches\b/i)
     expect(script).not.toMatch(/clients\.claim/i)
     expect(script).not.toMatch(/\bpushManager\b/i)
-    expect(script).not.toMatch(/['"]push['"]/i)
   })
 
-  it('registers ONLY install, activate, and notificationclick listeners; install skips waiting and activate never claims clients', async () => {
+  it('registers ONLY install, activate, notificationclick, push, and pushsubscriptionchange listeners; install skips waiting and activate never claims clients', async () => {
     const env = runWorkerScript()
 
     expect(Array.from(env.listeners.keys()).sort()).toEqual([
       'activate',
       'install',
       'notificationclick',
+      'push',
+      'pushsubscriptionchange',
     ])
 
     await env.dispatch('install')
@@ -292,5 +302,198 @@ describe('T07: host notification service worker script and route', () => {
     expect(headResponse.status).toBe(200)
     expect(headResponse.headers.get('service-worker-allowed')).toBe(NOTIFICATION_SW_SCOPE)
     expect(await headResponse.text()).toBe('')
+  })
+
+  it('on push event with valid payload calls showNotification with title, body, deterministic tag, and sanitized data', async () => {
+    const env = runWorkerScript()
+
+    await env.dispatch('push', {
+      data: {
+        json: () => ({
+          title: '任务已完成',
+          body: '项目 dsh-notification 的回答已生成。',
+          tag: 'dsh-notification:evt-1',
+          data: {
+            plugin: 'dsh-notification',
+            kind: 'completed',
+            eventId: 'evt-1',
+            sessionId: 'sess-77',
+            clickId: 'push-click-1',
+            scopeKey: 'abcdef0123456789abcdef01',
+            isTest: false,
+            // Forbidden fields must be stripped
+            token: 'secret-token',
+            url: 'https://evil.example/hijack',
+            endpoint: 'https://push.example/sub/secret',
+          },
+        }),
+      },
+    })
+
+    expect(env.showNotification).toHaveBeenCalledTimes(1)
+    expect(env.showNotification).toHaveBeenCalledWith('任务已完成', {
+      body: '项目 dsh-notification 的回答已生成。',
+      tag: 'dsh-notification:evt-1',
+      data: {
+        plugin: 'dsh-notification',
+        kind: 'completed',
+        eventId: 'evt-1',
+        sessionId: 'sess-77',
+        clickId: 'push-click-1',
+        scopeKey: 'abcdef0123456789abcdef01',
+        isTest: false,
+      },
+    })
+  })
+
+  it('on push event derives deterministic tag from eventId when parsed.tag is absent or invalid', async () => {
+    const env = runWorkerScript()
+
+    await env.dispatch('push', {
+      data: {
+        json: () => ({
+          title: '等待确认',
+          body: '需要你的审批。',
+          tag: 'invalid tag with spaces!',
+          data: {
+            plugin: 'dsh-notification',
+            kind: 'approval',
+            eventId: 'v1:approval-99',
+            clickId: 'push-click-2',
+          },
+        }),
+      },
+    })
+
+    expect(env.showNotification).toHaveBeenCalledTimes(1)
+    expect(env.showNotification).toHaveBeenCalledWith('等待确认', {
+      body: '需要你的审批。',
+      tag: 'dsh-notification:v1:approval-99',
+      data: {
+        plugin: 'dsh-notification',
+        kind: 'approval',
+        eventId: 'v1:approval-99',
+        clickId: 'push-click-2',
+      },
+    })
+  })
+
+  it('on push event with malformed, empty, or oversized payload falls back to safe generic notification', async () => {
+    const env = runWorkerScript()
+
+    // Case 1: event.data.json throws
+    await env.dispatch('push', {
+      data: {
+        json: () => {
+          throw new SyntaxError('Unexpected token')
+        },
+      },
+    })
+
+    expect(env.showNotification).toHaveBeenCalledTimes(1)
+    const [firstTitle, firstOptions] = env.showNotification.mock.calls[0] as [
+      string,
+      { body: string; tag: string; data: Record<string, unknown> },
+    ]
+    expect(firstTitle).toBe('DSH 新提醒')
+    expect(firstOptions.body).toBe('你有一条新的会话提醒。')
+    expect(firstOptions.tag).toBe('dsh-notification:push')
+    expect(firstOptions.data).toMatchObject({
+      plugin: 'dsh-notification',
+      kind: 'push',
+    })
+    expect(typeof firstOptions.data.clickId).toBe('string')
+    expect(String(firstOptions.data.clickId)).toMatch(/^sw-push-/)
+
+    // Case 2: missing event.data entirely
+    env.showNotification.mockClear()
+    await env.dispatch('push', {})
+    expect(env.showNotification).toHaveBeenCalledTimes(1)
+    expect(env.showNotification.mock.calls[0]?.[0]).toBe('DSH 新提醒')
+    expect((env.showNotification.mock.calls[0]?.[1] as { body: string; tag: string }).body).toBe(
+      '你有一条新的会话提醒。',
+    )
+    expect((env.showNotification.mock.calls[0]?.[1] as { body: string; tag: string }).tag).toBe(
+      'dsh-notification:push',
+    )
+
+    // Case 3: oversized title (>160) and body (>300) and foreign data
+    env.showNotification.mockClear()
+    await env.dispatch('push', {
+      data: {
+        json: () => ({
+          title: 'x'.repeat(161),
+          body: 'y'.repeat(301),
+          data: {
+            plugin: 'other-plugin',
+            kind: 'completed',
+            secret: 'leak',
+          },
+        }),
+      },
+    })
+    expect(env.showNotification).toHaveBeenCalledTimes(1)
+    const [thirdTitle, thirdOptions] = env.showNotification.mock.calls[0] as [
+      string,
+      { body: string; tag: string; data: Record<string, unknown> },
+    ]
+    expect(thirdTitle).toBe('DSH 新提醒')
+    expect(thirdOptions.body).toBe('你有一条新的会话提醒。')
+    expect(thirdOptions.tag).toBe('dsh-notification:push')
+    expect(thirdOptions.data.plugin).toBe('dsh-notification')
+    expect(thirdOptions.data.kind).toBe('push')
+    expect(thirdOptions.data).not.toHaveProperty('secret')
+  })
+
+  it('on pushsubscriptionchange notifies ONLY same-origin window clients with zero secrets', async () => {
+    const crossOriginClient: MockWindowClient = {
+      url: 'https://evil.example/app',
+      focused: true,
+      visibilityState: 'visible',
+      postMessage: vi.fn(),
+      focus: vi.fn(),
+    }
+    const tabA: MockWindowClient = {
+      url: 'https://dsh.example/?tab=a',
+      focused: false,
+      visibilityState: 'hidden',
+      postMessage: vi.fn(),
+      focus: vi.fn(),
+    }
+    const tabB: MockWindowClient = {
+      url: 'https://dsh.example/session/1',
+      focused: true,
+      visibilityState: 'visible',
+      postMessage: vi.fn(),
+      focus: vi.fn(),
+    }
+
+    const env = runWorkerScript({
+      origin: 'https://dsh.example',
+      clients: [crossOriginClient, tabA, tabB],
+    })
+
+    await env.dispatch('pushsubscriptionchange', {
+      oldSubscription: { endpoint: 'https://push.example/old-secret-endpoint' },
+      newSubscription: { endpoint: 'https://push.example/new-secret-endpoint' },
+    })
+
+    expect(env.matchAll).toHaveBeenCalledWith({
+      type: 'window',
+      includeUncontrolled: true,
+    })
+    expect(crossOriginClient.postMessage).not.toHaveBeenCalled()
+    expect(tabA.postMessage).toHaveBeenCalledTimes(1)
+    expect(tabA.postMessage).toHaveBeenCalledWith({
+      type: NOTIFICATION_SW_PUSH_CHANGE_MESSAGE_TYPE,
+    })
+    expect(tabB.postMessage).toHaveBeenCalledTimes(1)
+    expect(tabB.postMessage).toHaveBeenCalledWith({
+      type: NOTIFICATION_SW_PUSH_CHANGE_MESSAGE_TYPE,
+    })
+    // Ensure zero secrets/endpoints leaked in any posted message
+    const serialized = JSON.stringify([tabA.postMessage.mock.calls, tabB.postMessage.mock.calls])
+    expect(serialized).not.toContain('secret')
+    expect(serialized).not.toContain('endpoint')
   })
 })

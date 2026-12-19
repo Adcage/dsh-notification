@@ -17,6 +17,7 @@ import {
   type NotifyWhen,
   type SharedNotificationDefaults,
 } from '../notification-policy.ts'
+import type { NotificationPushDeviceSummary } from '../protocol.ts'
 import { canSendDeviceNotification, type NotificationPermissionState } from './device-preference.ts'
 import type { NotificationLocaleKey, NotificationTranslate } from './locales.ts'
 
@@ -67,6 +68,15 @@ export interface SettingsRowProps {
   readonly manualOpenUnavailable?: boolean
   readonly onManualOpenSession?: (sessionId: string) => void
   readonly onDismissManualOpen?: () => void
+  /** Phase 07 background Web Push props (all optional for backwards compatibility). */
+  readonly pushSupported?: boolean
+  readonly pushSubscribed?: boolean
+  readonly pushBusy?: boolean
+  readonly pushStatusMessage?: string | null
+  readonly pushDevices?: readonly NotificationPushDeviceSummary[]
+  readonly currentDeviceId?: string | null
+  readonly onToggleBackgroundPush?: (nextEnabled: boolean) => void
+  readonly onRevokePushDevice?: (deviceId: string) => void
 }
 
 const PREVIEW_LENGTH_PRESETS = [50, 100, 120, 200] as const
@@ -318,6 +328,14 @@ export function SettingsRow({
   manualOpenUnavailable = false,
   onManualOpenSession,
   onDismissManualOpen,
+  pushSupported,
+  pushSubscribed = false,
+  pushBusy = false,
+  pushStatusMessage = null,
+  pushDevices = [],
+  currentDeviceId = null,
+  onToggleBackgroundPush,
+  onRevokePushDevice,
 }: SettingsRowProps): ReactElement {
   const [eventsExpanded, setEventsExpanded] = useState(false)
   const [moreExpanded, setMoreExpanded] = useState(false)
@@ -989,6 +1007,92 @@ export function SettingsRow({
       </div>
   )
 
+  const showPushSection =
+    pushSupported !== undefined ||
+    onToggleBackgroundPush !== undefined ||
+    pushDevices.length > 0
+
+  const pushSection = showPushSection ? (
+    <div className="dsh-notif-section" data-section="background-push">
+      <div className="dsh-notif-field">
+        <div className="dsh-notif-copy">
+          <div className="dsh-notif-title-line">
+            <span className="dsh-notif-title">{t('push.toggleLabel')}</span>
+            <span className="dsh-notif-scope-tag">{t('scope.thisDevice')}</span>
+          </div>
+          <div className="dsh-notif-desc">{t('push.toggleDesc')}</div>
+          <div className="dsh-notif-note">{t('push.limitHint')}</div>
+          <div className="dsh-notif-note">{t('push.offlinePrivacyNote')}</div>
+        </div>
+        <div className="dsh-notif-control">
+          <ToggleSwitch
+            checked={pushSubscribed}
+            disabled={
+              pushBusy ||
+              busy ||
+              !scopeReady ||
+              !effectiveChecked ||
+              pushSupported === false ||
+              !onToggleBackgroundPush
+            }
+            label={t('push.toggleLabel')}
+            dataSetting="background-push"
+            onChange={(next) => {
+              onToggleBackgroundPush?.(next)
+            }}
+          />
+        </div>
+      </div>
+
+      {pushSupported === false && (
+        <div className="dsh-notif-note" role="note">
+          {t('push.unsupported')}
+        </div>
+      )}
+
+      {pushStatusMessage && (
+        <div className="dsh-notif-status" role="status">
+          {pushStatusMessage}
+        </div>
+      )}
+
+      <div className="dsh-notif-subsection" data-section="push-devices">
+        <div className="dsh-notif-subsection-title">{t('push.devicesTitle')}</div>
+        {pushDevices.length === 0 ? (
+          <div className="dsh-notif-note">{t('push.devicesEmpty')}</div>
+        ) : (
+          <ul className="dsh-notif-diag-list">
+            {pushDevices.map((device) => (
+              <li key={device.deviceId} className="dsh-notif-diag-item">
+                <div className="dsh-notif-field">
+                  <div className="dsh-notif-title-line">
+                    <span className="dsh-notif-label">{device.deviceLabel}</span>
+                    {currentDeviceId === device.deviceId && (
+                      <span className="dsh-notif-scope-tag">{t('push.thisDeviceBadge')}</span>
+                    )}
+                  </div>
+                  {onRevokePushDevice && (
+                    <button
+                      type="button"
+                      className="dsh-notif-link-btn"
+                      data-revoke-device={device.deviceId}
+                      disabled={pushBusy}
+                      onClick={() => {
+                        onRevokePushDevice(device.deviceId)
+                      }}
+                    >
+                      {t('push.revokeButton')}
+                    </button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  ) : null
+
   if (variant === 'settings-page' || variant === 'main-page') {
     const pageClassName =
       variant === 'main-page' ? 'dsh-notif-page dsh-notif-page--main' : 'dsh-notif-page'
@@ -1005,6 +1109,7 @@ export function SettingsRow({
           <section className="dsh-notif-card">{deviceStatusSection}</section>
           <section className="dsh-notif-card">{preferencesSection}</section>
           <section className="dsh-notif-card">{eventsSection}</section>
+          {pushSection && <section className="dsh-notif-card">{pushSection}</section>}
           <section className="dsh-notif-card">{moreSection}</section>
         </div>
       </div>
@@ -1016,6 +1121,7 @@ export function SettingsRow({
       {deviceStatusSection}
       {preferencesSection}
       {eventsSection}
+      {pushSection}
       {moreSection}
     </div>
   )

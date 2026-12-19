@@ -19,6 +19,11 @@ export const RPC_ENDPOINTS = {
   POLL: 'poll',
   EVENT_DETAIL: 'event-detail',
   SESSION_ACCESS: 'session-access',
+  PUSH_VAPID_KEY: 'push-vapid-key',
+  PUSH_SUBSCRIBE: 'push-subscribe',
+  PUSH_UNSUBSCRIBE: 'push-unsubscribe',
+  PUSH_DEVICES: 'push-devices',
+  ONLINE_ACK: 'online-ack',
 } as const
 
 export const NOTIFICATION_CONTEXT_KIND = 'notification-context'
@@ -26,6 +31,11 @@ export const NOTIFICATION_TEST_KIND = 'notification-test'
 export const NOTIFICATION_EVENTS_KIND = 'notification-events'
 export const NOTIFICATION_EVENT_DETAIL_KIND = 'notification-event-detail'
 export const NOTIFICATION_SESSION_ACCESS_KIND = 'notification-session-access'
+export const NOTIFICATION_PUSH_VAPID_KIND = 'notification-push-vapid'
+export const NOTIFICATION_PUSH_SUBSCRIBE_KIND = 'notification-push-subscribe'
+export const NOTIFICATION_PUSH_UNSUBSCRIBE_KIND = 'notification-push-unsubscribe'
+export const NOTIFICATION_PUSH_DEVICES_KIND = 'notification-push-devices'
+export const NOTIFICATION_ONLINE_ACK_KIND = 'notification-online-ack'
 
 export const MAX_POLL_WAIT_MS = 30_000
 export const MAX_POLL_BATCH = 50
@@ -80,6 +90,64 @@ export interface NotificationSessionAccessReply {
   readonly kind: typeof NOTIFICATION_SESSION_ACCESS_KIND
   readonly sessionId: string
   readonly allowed: boolean
+}
+
+export type OnlineAckOutcomeWire = 'system-requested' | 'suppressed' | 'expired'
+
+export interface NotificationPushVapidReply {
+  readonly kind: typeof NOTIFICATION_PUSH_VAPID_KIND
+  readonly publicKey: string
+}
+
+export interface NotificationPushSubscribeRequest {
+  readonly deviceId: string
+  readonly deviceLabel: string
+  readonly endpoint: string
+  readonly keys: {
+    readonly p256dh: string
+    readonly auth: string
+  }
+  readonly allowContentWhenOffline?: boolean
+}
+
+export interface NotificationPushSubscribeReply {
+  readonly kind: typeof NOTIFICATION_PUSH_SUBSCRIBE_KIND
+  readonly deviceId: string
+  readonly subscribed: boolean
+}
+
+export interface NotificationPushUnsubscribeRequest {
+  readonly deviceId: string
+}
+
+export interface NotificationPushUnsubscribeReply {
+  readonly kind: typeof NOTIFICATION_PUSH_UNSUBSCRIBE_KIND
+  readonly deviceId: string
+  readonly removed: boolean
+}
+
+export interface NotificationPushDeviceSummary {
+  readonly deviceId: string
+  readonly deviceLabel: string
+  readonly createdAt: number
+  readonly lastActiveAt: number
+  readonly allowContentWhenOffline: boolean
+}
+
+export interface NotificationPushDevicesReply {
+  readonly kind: typeof NOTIFICATION_PUSH_DEVICES_KIND
+  readonly devices: readonly NotificationPushDeviceSummary[]
+}
+
+export interface NotificationOnlineAckRequest {
+  readonly deviceId: string
+  readonly eventId: string
+  readonly outcome: OnlineAckOutcomeWire
+}
+
+export interface NotificationOnlineAckReply {
+  readonly kind: typeof NOTIFICATION_ONLINE_ACK_KIND
+  readonly accepted: boolean
 }
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
@@ -358,4 +426,177 @@ export function parseSessionAccessReply(
     sessionId: expectedSessionId,
     allowed: value.allowed,
   }
+}
+
+const DEVICE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]{16,256}$/
+const ONLINE_ACK_OUTCOMES = new Set<string>(['system-requested', 'suppressed', 'expired'])
+
+/** Validate browser -> host payload for empty push queries (`push-vapid-key`, `push-devices`). */
+export function parseEmptyPushRequest(payload: unknown): { ok: true } | { ok: false; reason: string } {
+  if (payload === undefined || payload === null) return { ok: true }
+  if (!isPlainRecord(payload)) return { ok: false, reason: 'payload must be an empty object' }
+  if (Object.keys(payload).length > 0) return { ok: false, reason: 'unexpected arguments' }
+  return { ok: true }
+}
+
+export function parsePushVapidReply(value: unknown): NotificationPushVapidReply | undefined {
+  if (!isPlainRecord(value)) return undefined
+  if (Object.keys(value).length !== 2) return undefined
+  if (value.kind !== NOTIFICATION_PUSH_VAPID_KIND) return undefined
+  if (typeof value.publicKey !== 'string' || !BASE64URL_PATTERN.test(value.publicKey)) return undefined
+  return { kind: NOTIFICATION_PUSH_VAPID_KIND, publicKey: value.publicKey }
+}
+
+export function parsePushSubscribeRequest(
+  payload: unknown,
+): { ok: true; value: NotificationPushSubscribeRequest } | { ok: false; reason: string } {
+  if (!isPlainRecord(payload)) return { ok: false, reason: 'payload must be a plain object' }
+  const allowed = new Set(['deviceId', 'deviceLabel', 'endpoint', 'keys', 'allowContentWhenOffline'])
+  for (const key of Object.keys(payload)) {
+    if (!allowed.has(key)) return { ok: false, reason: `unexpected field: ${key}` }
+  }
+  if (typeof payload.deviceId !== 'string' || !DEVICE_ID_PATTERN.test(payload.deviceId)) {
+    return { ok: false, reason: 'invalid deviceId' }
+  }
+  if (typeof payload.deviceLabel !== 'string') {
+    return { ok: false, reason: 'invalid deviceLabel' }
+  }
+  const deviceLabel = payload.deviceLabel.trim()
+  if (deviceLabel.length === 0 || deviceLabel.length > 80) {
+    return { ok: false, reason: 'invalid deviceLabel length' }
+  }
+  if (typeof payload.endpoint !== 'string' || payload.endpoint.length === 0 || payload.endpoint.length > 2048) {
+    return { ok: false, reason: 'invalid endpoint' }
+  }
+  if (!isPlainRecord(payload.keys)) return { ok: false, reason: 'invalid keys' }
+  for (const k of Object.keys(payload.keys)) {
+    if (k !== 'p256dh' && k !== 'auth') return { ok: false, reason: `unexpected key field: ${k}` }
+  }
+  if (typeof payload.keys.p256dh !== 'string' || !BASE64URL_PATTERN.test(payload.keys.p256dh)) {
+    return { ok: false, reason: 'invalid p256dh' }
+  }
+  if (typeof payload.keys.auth !== 'string' || !BASE64URL_PATTERN.test(payload.keys.auth)) {
+    return { ok: false, reason: 'invalid auth' }
+  }
+  let allowContentWhenOffline: boolean | undefined
+  if (payload.allowContentWhenOffline !== undefined) {
+    if (typeof payload.allowContentWhenOffline !== 'boolean') {
+      return { ok: false, reason: 'allowContentWhenOffline must be boolean' }
+    }
+    allowContentWhenOffline = payload.allowContentWhenOffline
+  }
+  return {
+    ok: true,
+    value: {
+      deviceId: payload.deviceId,
+      deviceLabel,
+      endpoint: payload.endpoint,
+      keys: { p256dh: payload.keys.p256dh, auth: payload.keys.auth },
+      ...(allowContentWhenOffline === undefined ? {} : { allowContentWhenOffline }),
+    },
+  }
+}
+
+export function parsePushSubscribeReply(
+  value: unknown,
+  expectedDeviceId?: string,
+): NotificationPushSubscribeReply | undefined {
+  if (!isPlainRecord(value)) return undefined
+  if (Object.keys(value).length !== 3) return undefined
+  if (value.kind !== NOTIFICATION_PUSH_SUBSCRIBE_KIND) return undefined
+  if (typeof value.deviceId !== 'string' || !DEVICE_ID_PATTERN.test(value.deviceId)) return undefined
+  if (expectedDeviceId !== undefined && value.deviceId !== expectedDeviceId) return undefined
+  if (typeof value.subscribed !== 'boolean') return undefined
+  return { kind: NOTIFICATION_PUSH_SUBSCRIBE_KIND, deviceId: value.deviceId, subscribed: value.subscribed }
+}
+
+export function parsePushUnsubscribeRequest(
+  payload: unknown,
+): { ok: true; value: NotificationPushUnsubscribeRequest } | { ok: false; reason: string } {
+  if (!isPlainRecord(payload)) return { ok: false, reason: 'payload must be a plain object' }
+  const keys = Object.keys(payload)
+  if (keys.length !== 1 || keys[0] !== 'deviceId') {
+    return { ok: false, reason: 'push-unsubscribe requires only deviceId' }
+  }
+  if (typeof payload.deviceId !== 'string' || !DEVICE_ID_PATTERN.test(payload.deviceId)) {
+    return { ok: false, reason: 'invalid deviceId' }
+  }
+  return { ok: true, value: { deviceId: payload.deviceId } }
+}
+
+export function parsePushUnsubscribeReply(
+  value: unknown,
+  expectedDeviceId?: string,
+): NotificationPushUnsubscribeReply | undefined {
+  if (!isPlainRecord(value)) return undefined
+  if (Object.keys(value).length !== 3) return undefined
+  if (value.kind !== NOTIFICATION_PUSH_UNSUBSCRIBE_KIND) return undefined
+  if (typeof value.deviceId !== 'string' || !DEVICE_ID_PATTERN.test(value.deviceId)) return undefined
+  if (expectedDeviceId !== undefined && value.deviceId !== expectedDeviceId) return undefined
+  if (typeof value.removed !== 'boolean') return undefined
+  return { kind: NOTIFICATION_PUSH_UNSUBSCRIBE_KIND, deviceId: value.deviceId, removed: value.removed }
+}
+
+export function parsePushDevicesReply(value: unknown): NotificationPushDevicesReply | undefined {
+  if (!isPlainRecord(value)) return undefined
+  if (Object.keys(value).length !== 2) return undefined
+  if (value.kind !== NOTIFICATION_PUSH_DEVICES_KIND) return undefined
+  if (!Array.isArray(value.devices) || value.devices.length > 50) return undefined
+  const devices: NotificationPushDeviceSummary[] = []
+  for (const item of value.devices) {
+    if (!isPlainRecord(item)) return undefined
+    const itemKeys = Object.keys(item)
+    if (itemKeys.length !== 5) return undefined
+    if (typeof item.deviceId !== 'string' || !DEVICE_ID_PATTERN.test(item.deviceId)) return undefined
+    if (typeof item.deviceLabel !== 'string' || item.deviceLabel.trim().length === 0 || item.deviceLabel.length > 80) {
+      return undefined
+    }
+    if (typeof item.createdAt !== 'number' || !Number.isFinite(item.createdAt)) return undefined
+    if (typeof item.lastActiveAt !== 'number' || !Number.isFinite(item.lastActiveAt)) return undefined
+    if (typeof item.allowContentWhenOffline !== 'boolean') return undefined
+    devices.push({
+      deviceId: item.deviceId,
+      deviceLabel: item.deviceLabel,
+      createdAt: item.createdAt,
+      lastActiveAt: item.lastActiveAt,
+      allowContentWhenOffline: item.allowContentWhenOffline,
+    })
+  }
+  return { kind: NOTIFICATION_PUSH_DEVICES_KIND, devices }
+}
+
+export function parseOnlineAckRequest(
+  payload: unknown,
+): { ok: true; value: NotificationOnlineAckRequest } | { ok: false; reason: string } {
+  if (!isPlainRecord(payload)) return { ok: false, reason: 'payload must be a plain object' }
+  const allowed = new Set(['deviceId', 'eventId', 'outcome'])
+  for (const key of Object.keys(payload)) {
+    if (!allowed.has(key)) return { ok: false, reason: `unexpected field: ${key}` }
+  }
+  if (typeof payload.deviceId !== 'string' || !DEVICE_ID_PATTERN.test(payload.deviceId)) {
+    return { ok: false, reason: 'invalid deviceId' }
+  }
+  if (typeof payload.eventId !== 'string' || !EVENT_ID_PATTERN.test(payload.eventId)) {
+    return { ok: false, reason: 'invalid eventId' }
+  }
+  if (typeof payload.outcome !== 'string' || !ONLINE_ACK_OUTCOMES.has(payload.outcome)) {
+    return { ok: false, reason: 'invalid outcome' }
+  }
+  return {
+    ok: true,
+    value: {
+      deviceId: payload.deviceId,
+      eventId: payload.eventId,
+      outcome: payload.outcome as OnlineAckOutcomeWire,
+    },
+  }
+}
+
+export function parseOnlineAckReply(value: unknown): NotificationOnlineAckReply | undefined {
+  if (!isPlainRecord(value)) return undefined
+  if (Object.keys(value).length !== 2) return undefined
+  if (value.kind !== NOTIFICATION_ONLINE_ACK_KIND) return undefined
+  if (typeof value.accepted !== 'boolean') return undefined
+  return { kind: NOTIFICATION_ONLINE_ACK_KIND, accepted: value.accepted }
 }

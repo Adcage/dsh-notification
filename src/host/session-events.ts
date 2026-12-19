@@ -58,6 +58,13 @@ export interface HostSessionMeta {
   readonly workspaceName?: string
 }
 
+export interface RecordedHostEvent {
+  readonly event: MinimalOnlineEvent
+  readonly rawTitle?: string
+  readonly rawWorkspaceName?: string
+  readonly rawFinalText?: string
+}
+
 export interface HostNotificationEventTrackerOptions {
   readonly instanceKey: string
   readonly ttlMs?: number
@@ -73,6 +80,7 @@ export interface HostNotificationEventTrackerOptions {
     sessionId: string,
     cwd?: string,
   ) => HostSessionMeta | undefined
+  readonly onEventRecorded?: (record: RecordedHostEvent) => void
 }
 
 export interface TrackApprovalRequestParams {
@@ -310,6 +318,7 @@ export class HostNotificationEventTracker {
     sessionId: string,
     cwd?: string,
   ) => HostSessionMeta | undefined
+  private readonly onEventRecorded?: (record: RecordedHostEvent) => void
 
   private currentCursor = 0
   private waitSeq = 0
@@ -341,6 +350,15 @@ export class HostNotificationEventTracker {
       options.canReadSession ??
       ((principal, sessionId, kind) => canPeerReadSession(principal, sessionId, kind, options.remoteAccess))
     this.resolveSessionMeta = options.resolveSessionMeta
+    this.onEventRecorded = options.onEventRecorded
+  }
+
+  /** Check whether a previously recorded event is still present and active. */
+  isEventActive(eventId: string): boolean {
+    if (this.disposed) return false
+    this.pruneExpired()
+    const record = this.recordsByEventId.get(eventId)
+    return Boolean(record && record.active)
   }
 
   /**
@@ -869,6 +887,18 @@ export class HostNotificationEventTracker {
 
     if (record.active) {
       this.notifyWaiters()
+      if (this.onEventRecorded) {
+        try {
+          this.onEventRecorded({
+            event: record.event,
+            ...(record.rawTitle === undefined ? {} : { rawTitle: record.rawTitle }),
+            ...(record.rawWorkspaceName === undefined ? {} : { rawWorkspaceName: record.rawWorkspaceName }),
+            ...(record.rawFinalText === undefined ? {} : { rawFinalText: record.rawFinalText }),
+          })
+        } catch {
+          // Never allow observer errors to disrupt session tracking.
+        }
+      }
     }
 
     return record
