@@ -1,6 +1,6 @@
 {
   "name": "@adcage/dsh-notification",
-  "version": "0.1.0-alpha.4",
+  "version": "0.1.0",
   "description": "Independent session notification plugin for DeepSeek Harness (DSH).",
   "license": "MIT",
   "author": "Adcage",
