@@ -1,0 +1,12 @@
+node_modules/
+lib/
+dist/
+.dev-home/
+*.tgz
+*.tsbuildinfo
+coverage/
+*.log
+*.pem
+*.key
+.env
+.env.*
