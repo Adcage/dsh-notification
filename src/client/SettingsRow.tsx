@@ -1,6 +1,28 @@
-import type { ReactElement } from 'react'
+import { useState, type ReactElement } from 'react'
+import {
+  NOTIFICATION_EVENT_KINDS,
+  type NotificationDiagnosticEntry,
+  type NotificationEventKind,
+} from '../notification-event.ts'
+import {
+  CLICK_BEHAVIOR_VALUES,
+  DEFAULT_SHARED_NOTIFICATION_DEFAULTS,
+  EVENT_NOTIFY_MODES,
+  NOTIFY_WHEN_VALUES,
+  clampPreviewLength,
+  resolveEffectiveNotificationPolicy,
+  type ClickBehavior,
+  type DevicePreferenceOverrides,
+  type EventNotifyMode,
+  type NotifyWhen,
+  type SharedNotificationDefaults,
+} from '../notification-policy.ts'
 import { canSendDeviceNotification, type NotificationPermissionState } from './device-preference.ts'
-import type { NotificationTranslate } from './locales.ts'
+import type { NotificationLocaleKey, NotificationTranslate } from './locales.ts'
+
+export type DeviceOverrideRestoreTarget =
+  | keyof Omit<DevicePreferenceOverrides, 'events'>
+  | { readonly eventKind: NotificationEventKind }
 
 export interface SettingsRowProps {
   readonly enabled: boolean
@@ -13,6 +35,218 @@ export interface SettingsRowProps {
   readonly onToggle: (nextEnabled: boolean) => void
   readonly onTest: () => void
   readonly t: NotificationTranslate
+  /** Shared defaults synced from host config; falls back to DEFAULT_SHARED_NOTIFICATION_DEFAULTS. */
+  readonly sharedDefaults?: SharedNotificationDefaults
+  /** Per-device overrides stored locally for this origin + scopeKey. */
+  readonly deviceOverrides?: DevicePreferenceOverrides
+  /** False when host config failed validation; enforces conservative privacy hiding. */
+  readonly configReliable?: boolean
+  /** True only when the signed-in user has remoteAccess settings/mutate permission. */
+  readonly canEditSharedDefaults?: boolean
+  /** Update local per-device overrides while preserving unrelated fields (e.g. previewLength). */
+  readonly onUpdateDeviceOverrides?: (next: DevicePreferenceOverrides) => void
+  /** Optional dedicated callback to clear a single device override; falls back to onUpdateDeviceOverrides. */
+  readonly onRestoreDeviceDefault?: (target: DeviceOverrideRestoreTarget) => void
+  /** Update shared defaults across all devices (only invoked when canEditSharedDefaults === true). */
+  readonly onUpdateSharedDefaults?: (next: SharedNotificationDefaults) => void
+  /** Host connection readiness for Notification Check diagnostics. */
+  readonly connectionReady?: boolean
+  /** Whether reliable multi-tab locking is available on this browser. */
+  readonly multiTabDedupSupported?: boolean
+  /** Privacy-safe recent diagnostic entries (never contains raw errors, session IDs, or previews). */
+  readonly diagnostics?: readonly NotificationDiagnosticEntry[]
+  /** Optional target session ID when browser focus was denied on notification click. */
+  readonly manualOpenSessionId?: string | null
+  /** True when clicked session was deleted or access was revoked. */
+  readonly manualOpenUnavailable?: boolean
+  readonly onManualOpenSession?: (sessionId: string) => void
+  readonly onDismissManualOpen?: () => void
+}
+
+const PREVIEW_LENGTH_PRESETS = [50, 100, 120, 200] as const
+
+const WHEN_LABEL_KEYS: Record<NotifyWhen, NotificationLocaleKey> = {
+  always: 'when.always',
+  'not-viewing-session': 'when.notViewingSession',
+  'not-using-dsh': 'when.notUsingDsh',
+  off: 'when.off',
+}
+
+const CLICK_BEHAVIOR_KEYS: Record<ClickBehavior, NotificationLocaleKey> = {
+  'reuse-session-tab': 'clickBehavior.reuseSessionTab',
+  'reuse-recent-dsh-tab': 'clickBehavior.reuseRecentDshTab',
+  'always-new-tab': 'clickBehavior.alwaysNewTab',
+}
+
+const EVENT_KIND_KEYS: Record<NotificationEventKind, NotificationLocaleKey> = {
+  completed: 'events.kind.completed',
+  failed: 'events.kind.failed',
+  question: 'events.kind.question',
+  approval: 'events.kind.approval',
+  'plan-review': 'events.kind.plan-review',
+  stopped: 'events.kind.stopped',
+}
+
+const DIAGNOSTIC_REASON_KEYS: Record<string, NotificationLocaleKey> = {
+  'viewing-target-session': 'diagnostics.reason.viewing-target-session',
+  'using-dsh': 'diagnostics.reason.using-dsh',
+  'device-disabled': 'diagnostics.reason.device-disabled',
+  'rule-off': 'diagnostics.reason.rule-off',
+  'event-expired': 'diagnostics.reason.event-expired',
+  duplicate: 'diagnostics.reason.duplicate',
+  'permission-not-granted': 'diagnostics.reason.permission-not-granted',
+  'permission-unsupported': 'diagnostics.reason.permission-unsupported',
+  'access-unconfirmed': 'diagnostics.reason.access-unconfirmed',
+  'display-failed': 'diagnostics.reason.display-failed',
+  'system-requested': 'diagnostics.reason.system-requested',
+  allowed: 'diagnostics.reason.system-requested',
+  clicked: 'diagnostics.reason.clicked',
+  'session-unavailable': 'diagnostics.reason.session-unavailable',
+  'manual-open': 'diagnostics.reason.manual-open',
+  'mutex-degraded': 'diagnostics.reason.mutex-degraded',
+}
+
+const PERMISSION_READINESS_KEYS: Record<NotificationPermissionState, NotificationLocaleKey> = {
+  granted: 'diagnostics.readiness.permission.granted',
+  default: 'diagnostics.readiness.permission.default',
+  denied: 'diagnostics.readiness.permission.denied',
+  unsupported: 'diagnostics.readiness.permission.unsupported',
+}
+
+function getPreviewLengthOptions(current: number): readonly number[] {
+  const clamped = clampPreviewLength(current)
+  const set = new Set<number>(PREVIEW_LENGTH_PRESETS)
+  set.add(clamped)
+  return [...set].sort((a, b) => a - b)
+}
+
+function omitDeviceOverrideField(
+  overrides: DevicePreferenceOverrides,
+  field: keyof Omit<DevicePreferenceOverrides, 'events'>,
+): DevicePreferenceOverrides {
+  const next: Record<string, unknown> = { ...overrides }
+  delete next[field]
+  return next as DevicePreferenceOverrides
+}
+
+function omitEventOverride(
+  overrides: DevicePreferenceOverrides,
+  kind: NotificationEventKind,
+): DevicePreferenceOverrides {
+  if (!overrides.events) return overrides
+  const nextEvents: Record<string, EventNotifyMode> = { ...overrides.events }
+  delete nextEvents[kind]
+  const next: Record<string, unknown> = { ...overrides }
+  if (Object.keys(nextEvents).length === 0) {
+    delete next.events
+  } else {
+    next.events = nextEvents
+  }
+  return next as DevicePreferenceOverrides
+}
+
+function formatDiagnosticTime(timestamp: number): string {
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp) || timestamp < 0) {
+    return '--:--:--'
+  }
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) return '--:--:--'
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+function translateDiagnosticReason(
+  entry: NotificationDiagnosticEntry,
+  t: NotificationTranslate,
+): string {
+  const mappedKey = DIAGNOSTIC_REASON_KEYS[entry.reasonCode]
+  if (mappedKey) return t(mappedKey)
+  if (entry.outcome === 'clicked') return t('diagnostics.reason.clicked')
+  if (entry.outcome === 'system-requested') return t('diagnostics.reason.system-requested')
+  return t('diagnostics.reason.unknown')
+}
+
+function ChevronIcon(): ReactElement {
+  return (
+    <span className="dsh-notif-chevron" aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+        <path
+          d="M6 3.5L10.5 8L6 12.5"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </span>
+  )
+}
+
+function ScopeTag({
+  overridden,
+  restoreDataAttr,
+  disabled,
+  onRestore,
+  t,
+}: {
+  readonly overridden: boolean
+  readonly restoreDataAttr: string
+  readonly disabled: boolean
+  readonly onRestore: () => void
+  readonly t: NotificationTranslate
+}): ReactElement {
+  return (
+    <>
+      <span className="dsh-notif-scope-tag" data-override={overridden ? 'true' : 'false'}>
+        {overridden ? t('scope.deviceOverride') : t('scope.followingDefaults')}
+      </span>
+      {overridden && (
+        <button
+          type="button"
+          className="dsh-notif-link-btn"
+          data-restore={restoreDataAttr}
+          disabled={disabled}
+          onClick={onRestore}
+        >
+          {t('action.restoreDefault')}
+        </button>
+      )}
+    </>
+  )
+}
+
+function ToggleSwitch({
+  checked,
+  disabled,
+  label,
+  dataSetting,
+  dataSharedSetting,
+  onChange,
+}: {
+  readonly checked: boolean
+  readonly disabled: boolean
+  readonly label: string
+  readonly dataSetting?: string
+  readonly dataSharedSetting?: string
+  readonly onChange: (next: boolean) => void
+}): ReactElement {
+  return (
+    <button
+      type="button"
+      role="switch"
+      className="dsh-notif-switch"
+      aria-checked={checked}
+      aria-label={label}
+      data-setting={dataSetting}
+      data-shared-setting={dataSharedSetting}
+      disabled={disabled}
+      onClick={() => {
+        onChange(!checked)
+      }}
+    >
+      <span className="dsh-notif-thumb" aria-hidden="true" />
+    </button>
+  )
 }
 
 export function SettingsRow({
@@ -26,10 +260,61 @@ export function SettingsRow({
   onToggle,
   onTest,
   t,
+  sharedDefaults = DEFAULT_SHARED_NOTIFICATION_DEFAULTS,
+  deviceOverrides = {},
+  configReliable = true,
+  canEditSharedDefaults = false,
+  onUpdateDeviceOverrides,
+  onRestoreDeviceDefault,
+  onUpdateSharedDefaults,
+  connectionReady = true,
+  multiTabDedupSupported = true,
+  diagnostics = [],
+  manualOpenSessionId = null,
+  manualOpenUnavailable = false,
+  onManualOpenSession,
+  onDismissManualOpen,
 }: SettingsRowProps): ReactElement {
+  const [eventsExpanded, setEventsExpanded] = useState(false)
+  const [moreExpanded, setMoreExpanded] = useState(false)
+
   const effectiveChecked = canSendDeviceNotification(enabled, permission)
   const switchDisabled = busy || !scopeReady || permission === 'unsupported'
   const testDisabled = testing || busy || !scopeReady || !effectiveChecked
+  const devicePrefsDisabled = !scopeReady || busy
+
+  const effective = resolveEffectiveNotificationPolicy(sharedDefaults, deviceOverrides, {
+    configReliable,
+  })
+
+  const hasCustomEventOverrides = Boolean(
+    deviceOverrides.events && Object.keys(deviceOverrides.events).length > 0,
+  )
+
+  const updateDeviceOverride = (patch: DevicePreferenceOverrides): void => {
+    onUpdateDeviceOverrides?.({ ...deviceOverrides, ...patch })
+  }
+
+  const restoreDeviceField = (field: keyof Omit<DevicePreferenceOverrides, 'events'>): void => {
+    if (onRestoreDeviceDefault) {
+      onRestoreDeviceDefault(field)
+      return
+    }
+    onUpdateDeviceOverrides?.(omitDeviceOverrideField(deviceOverrides, field))
+  }
+
+  const restoreEventRule = (kind: NotificationEventKind): void => {
+    if (onRestoreDeviceDefault) {
+      onRestoreDeviceDefault({ eventKind: kind })
+      return
+    }
+    onUpdateDeviceOverrides?.(omitEventOverride(deviceOverrides, kind))
+  }
+
+  const updateShared = (patch: Partial<SharedNotificationDefaults>): void => {
+    if (canEditSharedDefaults !== true) return
+    onUpdateSharedDefaults?.({ ...sharedDefaults, ...patch })
+  }
 
   let hint: string | null = null
   if (permission === 'unsupported') {
@@ -42,30 +327,33 @@ export function SettingsRow({
     hint = t('permission.default')
   }
 
+  const hasManualOpenId =
+    typeof manualOpenSessionId === 'string' && manualOpenSessionId.trim().length > 0
+
   return (
     <div className="dsh-notif-row" data-plugin="dsh-notification">
       <div className="dsh-notif-main">
         <div className="dsh-notif-copy">
-          <div className="dsh-notif-title">{t('device.title')}</div>
+          <div className="dsh-notif-title-line">
+            <span className="dsh-notif-title">{t('device.title')}</span>
+            <span className="dsh-notif-scope-tag">{t('scope.thisDevice')}</span>
+          </div>
           <div className="dsh-notif-desc">{t('device.description')}</div>
         </div>
-        <button
-          type="button"
-          role="switch"
-          className="dsh-notif-switch"
-          aria-checked={effectiveChecked}
-          aria-label={t('device.title')}
+        <ToggleSwitch
+          checked={effectiveChecked}
           disabled={switchDisabled}
-          onClick={() => {
-            onToggle(!effectiveChecked)
-          }}
-        >
-          <span className="dsh-notif-thumb" aria-hidden="true" />
-        </button>
+          label={t('device.title')}
+          dataSetting="device-enabled"
+          onChange={onToggle}
+        />
       </div>
 
       {hint !== null && (
-        <div className={permission === 'denied' ? 'dsh-notif-error' : 'dsh-notif-note'} role={permission === 'denied' ? 'alert' : undefined}>
+        <div
+          className={permission === 'denied' ? 'dsh-notif-error' : 'dsh-notif-note'}
+          role={permission === 'denied' ? 'alert' : undefined}
+        >
           {hint}
         </div>
       )}
@@ -73,6 +361,48 @@ export function SettingsRow({
       {errorMessage !== null && (
         <div className="dsh-notif-error" role="alert">
           {errorMessage}
+        </div>
+      )}
+
+      {manualOpenUnavailable && (
+        <div className="dsh-notif-banner" role="status">
+          <span className="dsh-notif-note">{t('diagnostics.reason.session-unavailable')}</span>
+          {onDismissManualOpen && (
+            <button
+              type="button"
+              className="dsh-notif-link-btn"
+              onClick={onDismissManualOpen}
+            >
+              {t('manualOpen.dismiss')}
+            </button>
+          )}
+        </div>
+      )}
+
+      {!manualOpenUnavailable && hasManualOpenId && (
+        <div className="dsh-notif-banner" role="status">
+          <span className="dsh-notif-note">{t('diagnostics.reason.manual-open')}</span>
+          <div className="dsh-notif-actions">
+            <button
+              type="button"
+              className="dsh-notif-btn"
+              data-action="manual-open"
+              onClick={() => {
+                onManualOpenSession?.(manualOpenSessionId)
+              }}
+            >
+              {t('manualOpen.button')}
+            </button>
+            {onDismissManualOpen && (
+              <button
+                type="button"
+                className="dsh-notif-link-btn"
+                onClick={onDismissManualOpen}
+              >
+                {t('manualOpen.dismiss')}
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -92,6 +422,484 @@ export function SettingsRow({
           <span className="dsh-notif-note" role="status" aria-live="polite">
             {statusMessage}
           </span>
+        )}
+      </div>
+
+      <div className="dsh-notif-prefs" data-muted={effectiveChecked ? 'false' : 'true'}>
+        {!effectiveChecked && (
+          <div className="dsh-notif-note">{t('device.mutedHint')}</div>
+        )}
+        {configReliable === false && (
+          <div className="dsh-notif-note" role="status">
+            {t('scope.configUnreliable')}
+          </div>
+        )}
+
+        <div className="dsh-notif-field">
+          <div className="dsh-notif-copy">
+            <div className="dsh-notif-title-line">
+              <span className="dsh-notif-label">{t('when.label')}</span>
+              <ScopeTag
+                overridden={deviceOverrides.when !== undefined}
+                restoreDataAttr="when"
+                disabled={devicePrefsDisabled}
+                onRestore={() => restoreDeviceField('when')}
+                t={t}
+              />
+            </div>
+          </div>
+          <div className="dsh-notif-control">
+            <select
+              className="dsh-notif-select"
+              data-setting="when"
+              aria-label={t('when.label')}
+              value={effective.when}
+              disabled={devicePrefsDisabled}
+              onChange={(event) => {
+                updateDeviceOverride({ when: event.target.value as NotifyWhen })
+              }}
+            >
+              {NOTIFY_WHEN_VALUES.map((mode) => (
+                <option key={mode} value={mode}>
+                  {t(WHEN_LABEL_KEYS[mode])}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {!effective.hideContent && (
+          <div className="dsh-notif-field">
+            <div className="dsh-notif-copy">
+              <div className="dsh-notif-title-line">
+                <span className="dsh-notif-label">{t('showWorkspaceName.label')}</span>
+                <ScopeTag
+                  overridden={deviceOverrides.showWorkspaceName !== undefined}
+                  restoreDataAttr="showWorkspaceName"
+                  disabled={devicePrefsDisabled}
+                  onRestore={() => restoreDeviceField('showWorkspaceName')}
+                  t={t}
+                />
+              </div>
+            </div>
+            <div className="dsh-notif-control">
+              <ToggleSwitch
+                checked={effective.showWorkspaceName}
+                disabled={devicePrefsDisabled}
+                label={t('showWorkspaceName.label')}
+                dataSetting="show-workspace"
+                onChange={(next) => {
+                  updateDeviceOverride({ showWorkspaceName: next })
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {!effective.hideContent && (
+          <div className="dsh-notif-field">
+            <div className="dsh-notif-copy">
+              <div className="dsh-notif-title-line">
+                <span className="dsh-notif-label">{t('showPreview.label')}</span>
+                <ScopeTag
+                  overridden={deviceOverrides.showPreview !== undefined}
+                  restoreDataAttr="showPreview"
+                  disabled={devicePrefsDisabled}
+                  onRestore={() => restoreDeviceField('showPreview')}
+                  t={t}
+                />
+              </div>
+              {effective.showPreview && (
+                <div className="dsh-notif-desc">{t('showPreview.lockscreenHint')}</div>
+              )}
+            </div>
+            <div className="dsh-notif-control">
+              <ToggleSwitch
+                checked={effective.showPreview}
+                disabled={devicePrefsDisabled}
+                label={t('showPreview.label')}
+                dataSetting="show-preview"
+                onChange={(next) => {
+                  updateDeviceOverride({ showPreview: next })
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {!effective.hideContent && effective.showPreview && (
+          <div className="dsh-notif-field">
+            <div className="dsh-notif-copy">
+              <div className="dsh-notif-title-line">
+                <span className="dsh-notif-label">{t('previewLength.label')}</span>
+                <ScopeTag
+                  overridden={deviceOverrides.previewLength !== undefined}
+                  restoreDataAttr="previewLength"
+                  disabled={devicePrefsDisabled}
+                  onRestore={() => restoreDeviceField('previewLength')}
+                  t={t}
+                />
+              </div>
+            </div>
+            <div className="dsh-notif-control">
+              <select
+                className="dsh-notif-select"
+                data-setting="preview-length"
+                aria-label={t('previewLength.label')}
+                value={String(effective.previewLength)}
+                disabled={devicePrefsDisabled}
+                onChange={(event) => {
+                  const parsed = Number(event.target.value)
+                  if (Number.isFinite(parsed)) {
+                    updateDeviceOverride({ previewLength: clampPreviewLength(parsed) })
+                  }
+                }}
+              >
+                {getPreviewLengthOptions(effective.previewLength).map((len) => (
+                  <option key={len} value={String(len)}>
+                    {`${len} ${t('previewLength.unit')}`}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
+
+        <div className="dsh-notif-field">
+          <div className="dsh-notif-copy">
+            <div className="dsh-notif-title-line">
+              <span className="dsh-notif-label">{t('clickBehavior.label')}</span>
+              <ScopeTag
+                overridden={deviceOverrides.clickBehavior !== undefined}
+                restoreDataAttr="clickBehavior"
+                disabled={devicePrefsDisabled}
+                onRestore={() => restoreDeviceField('clickBehavior')}
+                t={t}
+              />
+            </div>
+          </div>
+          <div className="dsh-notif-control">
+            <select
+              className="dsh-notif-select"
+              data-setting="click-behavior"
+              aria-label={t('clickBehavior.label')}
+              value={effective.clickBehavior}
+              disabled={devicePrefsDisabled}
+              onChange={(event) => {
+                updateDeviceOverride({ clickBehavior: event.target.value as ClickBehavior })
+              }}
+            >
+              {CLICK_BEHAVIOR_VALUES.map((choice) => (
+                <option key={choice} value={choice}>
+                  {t(CLICK_BEHAVIOR_KEYS[choice])}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div className="dsh-notif-section">
+        <button
+          type="button"
+          className="dsh-notif-expand-btn"
+          data-section="events"
+          aria-expanded={eventsExpanded}
+          aria-controls="dsh-notif-events-panel"
+          onClick={() => {
+            setEventsExpanded((prev) => !prev)
+          }}
+        >
+          <span className="dsh-notif-expand-copy">
+            <span className="dsh-notif-title">{t('events.sectionTitle')}</span>
+            <span className="dsh-notif-desc">
+              {hasCustomEventOverrides ? t('events.summaryOverridden') : t('events.summaryDefault')}
+            </span>
+          </span>
+          <ChevronIcon />
+        </button>
+
+        {eventsExpanded && (
+          <div id="dsh-notif-events-panel" className="dsh-notif-panel">
+            {NOTIFICATION_EVENT_KINDS.map((kind) => {
+              const eventLabel = t(EVENT_KIND_KEYS[kind])
+              const overridden = deviceOverrides.events?.[kind] !== undefined
+              return (
+                <div className="dsh-notif-field" key={kind}>
+                  <div className="dsh-notif-copy">
+                    <div className="dsh-notif-title-line">
+                      <span className="dsh-notif-label">{eventLabel}</span>
+                      <ScopeTag
+                        overridden={overridden}
+                        restoreDataAttr={`event:${kind}`}
+                        disabled={devicePrefsDisabled}
+                        onRestore={() => restoreEventRule(kind)}
+                        t={t}
+                      />
+                    </div>
+                  </div>
+                  <div className="dsh-notif-control">
+                    <select
+                      className="dsh-notif-select"
+                      data-event-kind={kind}
+                      aria-label={eventLabel}
+                      value={effective.events[kind]}
+                      disabled={devicePrefsDisabled}
+                      onChange={(event) => {
+                        const mode = event.target.value as EventNotifyMode
+                        updateDeviceOverride({
+                          events: {
+                            ...(deviceOverrides.events ?? {}),
+                            [kind]: mode,
+                          },
+                        })
+                      }}
+                    >
+                      {EVENT_NOTIFY_MODES.map((mode) => (
+                        <option key={mode} value={mode}>
+                          {mode === 'follow' ? t('events.follow') : t(WHEN_LABEL_KEYS[mode])}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      <div className="dsh-notif-section">
+        <button
+          type="button"
+          className="dsh-notif-expand-btn"
+          data-section="more"
+          aria-expanded={moreExpanded}
+          aria-controls="dsh-notif-more-panel"
+          onClick={() => {
+            setMoreExpanded((prev) => !prev)
+          }}
+        >
+          <span className="dsh-notif-expand-copy">
+            <span className="dsh-notif-title">{t('more.sectionTitle')}</span>
+            <span className="dsh-notif-desc">{t('more.summary')}</span>
+          </span>
+          <ChevronIcon />
+        </button>
+
+        {moreExpanded && (
+          <div id="dsh-notif-more-panel" className="dsh-notif-panel">
+            <div className="dsh-notif-field">
+              <div className="dsh-notif-copy">
+                <div className="dsh-notif-title-line">
+                  <span className="dsh-notif-label">{t('hideContent.label')}</span>
+                  <span className="dsh-notif-scope-tag">{t('scope.thisDevice')}</span>
+                  <ScopeTag
+                    overridden={deviceOverrides.hideContent !== undefined}
+                    restoreDataAttr="hideContent"
+                    disabled={devicePrefsDisabled}
+                    onRestore={() => restoreDeviceField('hideContent')}
+                    t={t}
+                  />
+                </div>
+                <div className="dsh-notif-desc">{t('hideContent.description')}</div>
+              </div>
+              <div className="dsh-notif-control">
+                <ToggleSwitch
+                  checked={effective.hideContent}
+                  disabled={devicePrefsDisabled || configReliable === false}
+                  label={t('hideContent.label')}
+                  dataSetting="hide-content"
+                  onChange={(next) => {
+                    updateDeviceOverride({ hideContent: next })
+                  }}
+                />
+              </div>
+            </div>
+
+            <fieldset className="dsh-notif-subsection" data-scope="shared-defaults">
+              <legend className="dsh-notif-subsection-title">{t('scope.sharedDefaults')}</legend>
+              <div className="dsh-notif-note">{t('scope.sharedDefaultsHint')}</div>
+              {canEditSharedDefaults !== true && (
+                <div className="dsh-notif-note" role="note">
+                  {t('scope.sharedDefaultsReadOnly')}
+                </div>
+              )}
+
+              <div className="dsh-notif-field">
+                <span className="dsh-notif-label">{t('when.label')}</span>
+                <div className="dsh-notif-control">
+                  <select
+                    className="dsh-notif-select"
+                    data-shared-setting="when"
+                    aria-label={`${t('scope.sharedDefaults')} - ${t('when.label')}`}
+                    value={sharedDefaults.when}
+                    disabled={canEditSharedDefaults !== true}
+                    onChange={(event) => {
+                      updateShared({ when: event.target.value as NotifyWhen })
+                    }}
+                  >
+                    {NOTIFY_WHEN_VALUES.map((mode) => (
+                      <option key={mode} value={mode}>
+                        {t(WHEN_LABEL_KEYS[mode])}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {!sharedDefaults.hideContent && (
+                <div className="dsh-notif-field">
+                  <span className="dsh-notif-label">{t('showWorkspaceName.label')}</span>
+                  <div className="dsh-notif-control">
+                    <ToggleSwitch
+                      checked={sharedDefaults.showWorkspaceName}
+                      disabled={canEditSharedDefaults !== true}
+                      label={`${t('scope.sharedDefaults')} - ${t('showWorkspaceName.label')}`}
+                      dataSharedSetting="show-workspace"
+                      onChange={(next) => {
+                        updateShared({ showWorkspaceName: next })
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {!sharedDefaults.hideContent && (
+                <div className="dsh-notif-field">
+                  <span className="dsh-notif-label">{t('showPreview.label')}</span>
+                  <div className="dsh-notif-control">
+                    <ToggleSwitch
+                      checked={sharedDefaults.showPreview}
+                      disabled={canEditSharedDefaults !== true}
+                      label={`${t('scope.sharedDefaults')} - ${t('showPreview.label')}`}
+                      dataSharedSetting="show-preview"
+                      onChange={(next) => {
+                        updateShared({ showPreview: next })
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {!sharedDefaults.hideContent && sharedDefaults.showPreview && (
+                <div className="dsh-notif-field">
+                  <span className="dsh-notif-label">{t('previewLength.label')}</span>
+                  <div className="dsh-notif-control">
+                    <select
+                      className="dsh-notif-select"
+                      data-shared-setting="preview-length"
+                      aria-label={`${t('scope.sharedDefaults')} - ${t('previewLength.label')}`}
+                      value={String(clampPreviewLength(sharedDefaults.previewLength))}
+                      disabled={canEditSharedDefaults !== true}
+                      onChange={(event) => {
+                        const parsed = Number(event.target.value)
+                        if (Number.isFinite(parsed)) {
+                          updateShared({ previewLength: clampPreviewLength(parsed) })
+                        }
+                      }}
+                    >
+                      {getPreviewLengthOptions(sharedDefaults.previewLength).map((len) => (
+                        <option key={len} value={String(len)}>
+                          {`${len} ${t('previewLength.unit')}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              <div className="dsh-notif-field">
+                <span className="dsh-notif-label">{t('clickBehavior.label')}</span>
+                <div className="dsh-notif-control">
+                  <select
+                    className="dsh-notif-select"
+                    data-shared-setting="click-behavior"
+                    aria-label={`${t('scope.sharedDefaults')} - ${t('clickBehavior.label')}`}
+                    value={sharedDefaults.clickBehavior}
+                    disabled={canEditSharedDefaults !== true}
+                    onChange={(event) => {
+                      updateShared({ clickBehavior: event.target.value as ClickBehavior })
+                    }}
+                  >
+                    {CLICK_BEHAVIOR_VALUES.map((choice) => (
+                      <option key={choice} value={choice}>
+                        {t(CLICK_BEHAVIOR_KEYS[choice])}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="dsh-notif-field">
+                <span className="dsh-notif-label">{t('hideContent.label')}</span>
+                <div className="dsh-notif-control">
+                  <ToggleSwitch
+                    checked={sharedDefaults.hideContent}
+                    disabled={canEditSharedDefaults !== true}
+                    label={`${t('scope.sharedDefaults')} - ${t('hideContent.label')}`}
+                    dataSharedSetting="hide-content"
+                    onChange={(next) => {
+                      updateShared({ hideContent: next })
+                    }}
+                  />
+                </div>
+              </div>
+            </fieldset>
+
+            <div className="dsh-notif-subsection" data-scope="diagnostics">
+              <div className="dsh-notif-subsection-title">{t('diagnostics.title')}</div>
+              <div className="dsh-notif-diag-summary">
+                <div className="dsh-notif-diag-row">
+                  <span>{t('diagnostics.readiness.permission')}</span>
+                  <span className="dsh-notif-diag-value">
+                    {t(PERMISSION_READINESS_KEYS[permission])}
+                  </span>
+                </div>
+                <div className="dsh-notif-diag-row">
+                  <span>{t('diagnostics.readiness.connection')}</span>
+                  <span className="dsh-notif-diag-value">
+                    {scopeReady && connectionReady
+                      ? t('diagnostics.readiness.connection.ready')
+                      : t('diagnostics.readiness.connection.offline')}
+                  </span>
+                </div>
+                <div className="dsh-notif-diag-row">
+                  <span>{t('diagnostics.readiness.multiTab')}</span>
+                  <span className="dsh-notif-diag-value">
+                    {multiTabDedupSupported
+                      ? t('diagnostics.readiness.multiTab.supported')
+                      : t('diagnostics.readiness.multiTab.degraded')}
+                  </span>
+                </div>
+              </div>
+
+              {diagnostics.length === 0 ? (
+                <div className="dsh-notif-note">{t('diagnostics.empty')}</div>
+              ) : (
+                <ul className="dsh-notif-diag-list">
+                  {diagnostics.map((entry, index) => {
+                    const kindLabel =
+                      entry.kind === 'test'
+                        ? t('diagnostics.kind.test')
+                        : t(EVENT_KIND_KEYS[entry.kind] ?? 'events.kind.completed')
+                    return (
+                      <li
+                        key={`${entry.time}-${entry.kind}-${index}`}
+                        className="dsh-notif-diag-item"
+                      >
+                        <div className="dsh-notif-diag-meta">
+                          <span>{formatDiagnosticTime(entry.time)}</span>
+                          <span>{kindLabel}</span>
+                        </div>
+                        <div>{translateDiagnosticReason(entry, t)}</div>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </div>
+          </div>
         )}
       </div>
     </div>
