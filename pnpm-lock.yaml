@@ -29,6 +29,9 @@ importers:
       '@deepseek-ai/dsh-package-manifest':
         specifier: 0.2.3-alpha.3
         version: 0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.3)
+      '@deepseek-ai/schemastery':
+        specifier: 3.20.0-alpha.3
+        version: 3.20.0-alpha.3
       '@types/node':
         specifier: ^22.20.0
         version: 22.20.8
@@ -166,8 +169,8 @@ packages:
     peerDependencies:
       '@deepseek-ai/cordis': ~4.2.0-alpha.2
 
-  '@deepseek-ai/schemastery@3.20.1':
-    resolution: {integrity: sha512-VO/7ZNkNYFUgyZu/ncJBvBmSI6K9WIdUbPByaFxHHANPS+89XTOYBNffU3MWJv6V9ZT0LfmaQDHzW8G8zrxZOQ==}
+  '@deepseek-ai/schemastery@3.20.0-alpha.3':
+    resolution: {integrity: sha512-Apa5biZZmQZHonNcq1FRCotLjf6tNPspgbfSl8uqJXL4jJ5oXO9HNkzbgH+7S5C0n9nM3zjOSH8UOJ/OYe4dAQ==}
 
   '@emnapi/core@2.0.0-beta.2':
     resolution: {integrity: sha512-MzCVoWtcg4Pm2B3je5mMvYMvj3MmBKw+fU7vbsJc9/iT8ip6/eYIHo/Dsm/mr+wsHB6SEyJDuxB09Yy6r/8+4A==}
@@ -1503,18 +1506,18 @@ snapshots:
       '@deepseek-ai/cordis': 4.2.0-alpha.3
       '@deepseek-ai/dsh-brand': 0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.3)
       '@deepseek-ai/dsh-scope': 0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.3)
-      '@deepseek-ai/schemastery': 3.20.1
+      '@deepseek-ai/schemastery': 3.20.0-alpha.3
       zod: 4.6.6
 
   '@deepseek-ai/dsh-client-locale@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.3)':
     dependencies:
       '@deepseek-ai/cordis': 4.2.0-alpha.3
-      '@deepseek-ai/schemastery': 3.20.1
+      '@deepseek-ai/schemastery': 3.20.0-alpha.3
 
   '@deepseek-ai/dsh-client-ui-settings@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.3)':
     dependencies:
       '@deepseek-ai/cordis': 4.2.0-alpha.3
-      '@deepseek-ai/schemastery': 3.20.1
+      '@deepseek-ai/schemastery': 3.20.0-alpha.3
 
   '@deepseek-ai/dsh-client-ui-slots@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.3)':
     dependencies:
@@ -1523,7 +1526,7 @@ snapshots:
   '@deepseek-ai/dsh-host-webserver@0.2.3-alpha.3(@deepseek-ai/cordis@4.2.0-alpha.3)':
     dependencies:
       '@deepseek-ai/cordis': 4.2.0-alpha.3
-      '@deepseek-ai/schemastery': 3.20.1
+      '@deepseek-ai/schemastery': 3.20.0-alpha.3
       compression: 1.8.2
       ipaddr.js: 2.5.0
       negotiator: 1.1.0
@@ -1538,7 +1541,7 @@ snapshots:
     dependencies:
       '@deepseek-ai/cordis': 4.2.0-alpha.3
 
-  '@deepseek-ai/schemastery@3.20.1':
+  '@deepseek-ai/schemastery@3.20.0-alpha.3':
     dependencies:
       '@deepseek-ai/cosmokit': 1.10.1
       '@standard-schema/spec': 1.1.0
