@@ -6,6 +6,6 @@
     "noEmit": true,
     "types": ["node", "vitest/globals"]
   },
-  "include": ["src/client", "test/**/*.tsx"],
+  "include": ["src/client", "test/**/*.tsx", "test/online-notifications.spec.ts"],
   "exclude": []
 }

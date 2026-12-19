@@ -19,5 +19,5 @@
     "types": ["node", "vitest/globals"]
   },
   "include": ["src", "test", "vitest.config.ts"],
-  "exclude": ["src/client", "test/**/*.tsx"]
+  "exclude": ["src/client", "test/**/*.tsx", "test/online-notifications.spec.ts"]
 }
