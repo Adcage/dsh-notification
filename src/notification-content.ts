@@ -12,13 +12,26 @@ export const DEFAULT_PREVIEW_LENGTH = 120
 export const UNNAMED_SESSION_ZH = '未命名会话'
 export const UNNAMED_SESSION_EN = 'Untitled session'
 
+export const ALLOWED_TEMPLATE_TOKENS = [
+  'session',
+  'event',
+  'workspace',
+  'duration',
+  'preview',
+] as const
+export type AllowedTemplateToken = (typeof ALLOWED_TEMPLATE_TOKENS)[number]
+
 export interface ContentPrivacyOptions {
   readonly hideContent: boolean
   readonly showWorkspaceName: boolean
   readonly showPreview: boolean
   readonly previewLength: number
   readonly locale?: 'zh' | 'en'
+  readonly titleTemplate?: string
+  readonly bodyTemplate?: string
 }
+
+export type BuildNotificationContentOptions = ContentPrivacyOptions
 
 export interface FormattedNotification {
   readonly title: string
@@ -351,16 +364,72 @@ function resolvePrimaryBodyLine(
   }
 }
 
+const SAFE_TEMPLATE_TOKEN_RE = /\{(session|event|workspace|duration|preview)\}/g
+
+/**
+ * Render a user-supplied notification template in a single pass.
+ *
+ * Replaces ONLY literal `{session}`, `{event}`, `{workspace}`, `{duration}`, and
+ * `{preview}` tokens so substituted text containing token-like strings is NEVER
+ * double-expanded. Collapses excess spaces and blank lines cleanly, returning
+ * `undefined` if nothing non-empty remains.
+ */
+export function renderSafeTemplate(
+  template: string,
+  variables: Partial<Record<(typeof ALLOWED_TEMPLATE_TOKENS)[number], string>>,
+): string | undefined {
+  if (typeof template !== 'string') return undefined
+
+  const replaced = template.replace(SAFE_TEMPLATE_TOKEN_RE, (_match, token: string) => {
+    const value = variables[token as AllowedTemplateToken]
+    return typeof value === 'string' ? value : ''
+  })
+
+  const cleanedLines = replaced
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter((line) => line.length > 0)
+
+  if (cleanedLines.length === 0) return undefined
+  return cleanedLines.join('\n')
+}
+
+function resolveSafeTemplatePreview(
+  event: OnlineEvent,
+  options: BuildNotificationContentOptions,
+): string {
+  if (!options.showPreview) return ''
+  switch (event.kind) {
+    case 'completed':
+    case 'question':
+      return formatPreviewText(event.preview, options.previewLength) ?? ''
+    case 'failed': {
+      if (event.preview === undefined) return ''
+      const preview = formatPreviewText(event.preview, options.previewLength)
+      if (!preview || !isSafeFailureSummary(event.preview) || !isSafeFailureSummary(preview)) {
+        return ''
+      }
+      return preview
+    }
+    case 'approval':
+    case 'plan-review':
+    case 'stopped':
+      return ''
+  }
+}
+
 /**
  * Assemble a privacy-compliant notification payload from a validated OnlineEvent.
  */
 export function buildNotificationContent(
   event: OnlineEvent,
-  options: ContentPrivacyOptions,
+  options: BuildNotificationContentOptions,
 ): FormattedNotification {
   const locale: Locale = options.locale ?? 'zh'
   const tag = `dsh-notification:${event.eventId}`
 
+  // CRITICAL PRIVACY INVARIANT: hideContent ignores custom templates completely.
   if (options.hideContent) {
     return {
       title: GENERIC_HIDDEN_TITLES[locale][event.kind],
@@ -371,14 +440,38 @@ export function buildNotificationContent(
 
   const sessionName =
     event.title?.trim() || (locale === 'en' ? UNNAMED_SESSION_EN : UNNAMED_SESSION_ZH)
-  const title = `${sessionName} · ${EVENT_LABELS[locale][event.kind]}`
+  const eventLabel = EVENT_LABELS[locale][event.kind]
+  const defaultTitle = `${sessionName} · ${eventLabel}`
 
   const primaryLine = resolvePrimaryBodyLine(event, options, locale)
   const workspaceName = options.showWorkspaceName ? event.workspaceName?.trim() : undefined
   const durationText = formatDuration(event.durationMs, locale)
   const metaLine = [workspaceName, durationText].filter(Boolean).join(' · ')
+  const defaultBody = metaLine ? `${primaryLine}\n${metaLine}` : primaryLine
 
-  const body = metaLine ? `${primaryLine}\n${metaLine}` : primaryLine
+  const hasCustomTitle =
+    typeof options.titleTemplate === 'string' && options.titleTemplate.trim().length > 0
+  const hasCustomBody =
+    typeof options.bodyTemplate === 'string' && options.bodyTemplate.trim().length > 0
+
+  if (!hasCustomTitle && !hasCustomBody) {
+    return { title: defaultTitle, body: defaultBody, tag }
+  }
+
+  const templateVariables: Record<AllowedTemplateToken, string> = {
+    session: sessionName,
+    event: eventLabel,
+    workspace: workspaceName ?? '',
+    duration: durationText ?? '',
+    preview: resolveSafeTemplatePreview(event, options),
+  }
+
+  const title = hasCustomTitle
+    ? (renderSafeTemplate(options.titleTemplate!, templateVariables) ?? defaultTitle)
+    : defaultTitle
+  const body = hasCustomBody
+    ? (renderSafeTemplate(options.bodyTemplate!, templateVariables) ?? defaultBody)
+    : defaultBody
 
   return { title, body, tag }
 }

@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type { OnlineEvent } from '../src/notification-event.ts'
 import {
+  ALLOWED_TEMPLATE_TOKENS,
   DEFAULT_PREVIEW_LENGTH,
   UNNAMED_SESSION_EN,
   UNNAMED_SESSION_ZH,
   buildNotificationContent,
   formatDuration,
   formatPreviewText,
+  renderSafeTemplate,
+  type BuildNotificationContentOptions,
   type ContentPrivacyOptions,
 } from '../src/notification-content.ts'
 
@@ -402,6 +405,171 @@ describe('T04: notification content formatting & privacy redaction', () => {
         })
         expect(JSON.stringify(restrictedOut)).not.toContain(SENTINEL_PREVIEW)
       }
+    })
+  })
+})
+
+describe('Phase 08: safe custom notification templates', () => {
+  it('exports ALLOWED_TEMPLATE_TOKENS with the exact 5 safe variables', () => {
+    expect(ALLOWED_TEMPLATE_TOKENS).toEqual([
+      'session',
+      'event',
+      'workspace',
+      'duration',
+      'preview',
+    ])
+  })
+
+  describe('renderSafeTemplate', () => {
+    it('replaces allowed tokens in a single pass and never double-expands substituted values', () => {
+      const rendered = renderSafeTemplate('[{workspace}] {session} - {event}\n{preview} ({duration})', {
+        workspace: 'dsh-app',
+        session: '登录修复',
+        event: '回答完成',
+        duration: '12 秒',
+        preview: '输出包含 {session} 和 {workspace} 以及 $& $1 字符',
+      })
+
+      expect(rendered).toBe(
+        '[dsh-app] 登录修复 - 回答完成\n输出包含 {session} 和 {workspace} 以及 $& $1 字符 (12 秒)',
+      )
+    })
+
+    it('ignores unknown or prototype tokens and collapses excess whitespace and blank lines', () => {
+      const rendered = renderSafeTemplate('  {session}   \n\n\n  {workspace}  \t  {unknown}  \n\n', {
+        session: '重构',
+        workspace: '',
+      })
+      expect(rendered).toBe('重构\n{unknown}')
+    })
+
+    it('returns undefined when template is blank or empty after substitution', () => {
+      expect(renderSafeTemplate('', { session: 'A' })).toBeUndefined()
+      expect(renderSafeTemplate('   \n\t  ', { session: 'A' })).toBeUndefined()
+      expect(renderSafeTemplate('{workspace} {duration}', { workspace: '', duration: '' })).toBeUndefined()
+      expect(renderSafeTemplate('{preview}', {})).toBeUndefined()
+    })
+  })
+
+  describe('buildNotificationContent with custom templates', () => {
+    const baseOptions: BuildNotificationContentOptions = {
+      hideContent: false,
+      showWorkspaceName: true,
+      showPreview: true,
+      previewLength: 120,
+      locale: 'zh',
+    }
+
+    it('renders custom titleTemplate and bodyTemplate with allowed fields', () => {
+      const event = makeEvent({
+        kind: 'completed',
+        title: '权限排查',
+        workspaceName: 'dsh-notification',
+        preview: '已完成全部检查。',
+        durationMs: 25_000,
+      })
+
+      const out = buildNotificationContent(event, {
+        ...baseOptions,
+        titleTemplate: '[{workspace}] {session} ({event})',
+        bodyTemplate: '{preview}\n耗时：{duration}',
+      })
+
+      expect(out.title).toBe('[dsh-notification] 权限排查 (回答完成)')
+      expect(out.body).toBe('已完成全部检查。\n耗时：25 秒')
+    })
+
+    it('CRITICAL: completely ignores titleTemplate and bodyTemplate when hideContent is true', () => {
+      const event = makeEvent({
+        kind: 'completed',
+        title: 'SECRET_TITLE',
+        workspaceName: 'SECRET_WORKSPACE',
+        preview: 'SECRET_PREVIEW',
+        durationMs: 30_000,
+      })
+
+      const out = buildNotificationContent(event, {
+        ...baseOptions,
+        hideContent: true,
+        titleTemplate: 'CUSTOM_LITERAL {session} {workspace}',
+        bodyTemplate: 'CUSTOM_BODY {preview} {duration}',
+      })
+
+      expect(out.title).toBe('DSH · 有新的回答')
+      expect(out.body).toBe('打开 DSH 查看详情。')
+      const serialized = JSON.stringify(out)
+      expect(serialized).not.toContain('CUSTOM_LITERAL')
+      expect(serialized).not.toContain('CUSTOM_BODY')
+      expect(serialized).not.toContain('SECRET_TITLE')
+      expect(serialized).not.toContain('SECRET_WORKSPACE')
+      expect(serialized).not.toContain('SECRET_PREVIEW')
+    })
+
+    it('blocks disallowed workspace/preview and falls back to default when template renders empty', () => {
+      const event = makeEvent({
+        kind: 'completed',
+        title: '测试会话',
+        workspaceName: 'HIDDEN_WS',
+        preview: 'HIDDEN_PREVIEW',
+        durationMs: 10_000,
+      })
+
+      const out = buildNotificationContent(event, {
+        ...baseOptions,
+        showWorkspaceName: false,
+        showPreview: false,
+        titleTemplate: '{workspace}',
+        bodyTemplate: '{preview}',
+      })
+
+      // Empty rendered templates fall back to default title/body without leaking disallowed fields
+      expect(out.title).toBe('测试会话 · 回答完成')
+      expect(out.body).toBe('本轮回答已完成。\n10 秒')
+      expect(JSON.stringify(out)).not.toContain('HIDDEN_WS')
+      expect(JSON.stringify(out)).not.toContain('HIDDEN_PREVIEW')
+    })
+
+    it('never leaks approval, plan-review, stopped, or unsafe failed previews into {preview}', () => {
+      const restrictedCases: Array<{ kind: OnlineEvent['kind']; preview: string }> = [
+        { kind: 'approval', preview: 'rm -rf /secret/path' },
+        { kind: 'plan-review', preview: 'SECRET_PLAN_BODY' },
+        { kind: 'stopped', preview: 'SECRET_STOPPED_BODY' },
+        { kind: 'failed', preview: 'Error: Bearer sk-secret-token-1234567890' },
+      ]
+
+      for (const item of restrictedCases) {
+        const out = buildNotificationContent(
+          makeEvent({
+            kind: item.kind,
+            title: '安全会话',
+            workspaceName: 'repo',
+            preview: item.preview,
+          }),
+          {
+            ...baseOptions,
+            bodyTemplate: '{preview}',
+          },
+        )
+        expect(JSON.stringify(out)).not.toContain(item.preview)
+      }
+    })
+
+    it('prevents double expansion when event preview contains {session} or {workspace}', () => {
+      const event = makeEvent({
+        kind: 'completed',
+        title: 'REAL_SESSION_NAME',
+        workspaceName: 'REAL_WS_NAME',
+        preview: '模板示例：{session} / {workspace}',
+      })
+
+      const out = buildNotificationContent(event, {
+        ...baseOptions,
+        bodyTemplate: '{preview}',
+      })
+
+      expect(out.body).toBe('模板示例：{session} / {workspace}')
+      expect(out.body).not.toContain('REAL_SESSION_NAME')
+      expect(out.body).not.toContain('REAL_WS_NAME')
     })
   })
 })

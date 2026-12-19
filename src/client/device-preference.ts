@@ -13,8 +13,12 @@ import {
   isClickBehavior,
   isEventNotifyMode,
   isNotifyWhen,
+  parseTimeMinutes,
+  type CrossDeviceCompensationConfig,
   type DevicePreferenceOverrides,
   type EventNotifyMode,
+  type QuietHoursRule,
+  type ScopeNotificationOverride,
 } from '../notification-policy.ts'
 
 export type NotificationPermissionState = 'unsupported' | 'default' | 'granted' | 'denied'
@@ -119,7 +123,108 @@ const OVERRIDE_KEYS: ReadonlySet<string> = new Set([
   'hideContent',
   'clickBehavior',
   'events',
+  'quietHours',
+  'minDurationSeconds',
+  'minIntervalSeconds',
+  'soundEnabled',
+  'titleTemplate',
+  'bodyTemplate',
+  'workspaceOverrides',
+  'sessionOverrides',
+  'crossDeviceCompensation',
 ])
+
+const SCOPE_OVERRIDE_KEYS: ReadonlySet<string> = new Set([
+  'when',
+  'showWorkspaceName',
+  'showPreview',
+  'previewLength',
+  'hideContent',
+  'events',
+  'quietHours',
+  'minDurationSeconds',
+  'minIntervalSeconds',
+  'soundEnabled',
+  'titleTemplate',
+  'bodyTemplate',
+  'mutedUntil',
+])
+
+function clampSeconds(value: number, min: number, max: number): number {
+  const floored = Math.floor(value)
+  if (floored < min) return min
+  if (floored > max) return max
+  return floored
+}
+
+function parseQuietHours(raw: unknown): QuietHoursRule | undefined {
+  if (!isPlainRecord(raw)) return undefined
+  for (const key of Object.keys(raw)) {
+    if (key !== 'enabled' && key !== 'start' && key !== 'end' && key !== 'allowWaitEvents') {
+      return undefined
+    }
+  }
+  if (typeof raw.enabled !== 'boolean') return undefined
+  if (typeof raw.start !== 'string' || parseTimeMinutes(raw.start) === undefined) return undefined
+  if (typeof raw.end !== 'string' || parseTimeMinutes(raw.end) === undefined) return undefined
+  if (typeof raw.allowWaitEvents !== 'boolean') return undefined
+  return {
+    enabled: raw.enabled,
+    start: raw.start,
+    end: raw.end,
+    allowWaitEvents: raw.allowWaitEvents,
+  }
+}
+
+function parseCrossDeviceConfig(raw: unknown): CrossDeviceCompensationConfig | undefined {
+  if (!isPlainRecord(raw)) return undefined
+  for (const key of Object.keys(raw)) {
+    if (key !== 'enabled' && key !== 'delaySeconds') return undefined
+  }
+  if (typeof raw.enabled !== 'boolean') return undefined
+  if (typeof raw.delaySeconds !== 'number' || !Number.isFinite(raw.delaySeconds)) return undefined
+  return {
+    enabled: raw.enabled,
+    delaySeconds: clampSeconds(raw.delaySeconds, 5, 600),
+  }
+}
+
+function parseScopeOverridesMap(
+  raw: unknown,
+): { readonly ok: true; readonly value?: Readonly<Record<string, ScopeNotificationOverride>> } | { readonly ok: false; readonly reason: string } {
+  if (!isPlainRecord(raw)) return { ok: false, reason: 'scope overrides must be an object' }
+  const out: Record<string, ScopeNotificationOverride> = {}
+  let count = 0
+  for (const [scopeId, entry] of Object.entries(raw)) {
+    if (scopeId.trim().length === 0 || scopeId.length > 256) {
+      return { ok: false, reason: 'invalid scope override key' }
+    }
+    if (!isPlainRecord(entry)) return { ok: false, reason: 'scope override entry must be an object' }
+    for (const k of Object.keys(entry)) {
+      if (!SCOPE_OVERRIDE_KEYS.has(k)) {
+        return { ok: false, reason: `unexpected scope override field: ${k}` }
+      }
+    }
+    const baseInput: Record<string, unknown> = { ...entry }
+    delete baseInput.mutedUntil
+    const parsedBase = parseDeviceOverrides(baseInput)
+    if (!parsedBase.ok) return parsedBase
+    let mutedUntil: number | undefined
+    if (entry.mutedUntil !== undefined) {
+      if (typeof entry.mutedUntil !== 'number' || !Number.isFinite(entry.mutedUntil) || entry.mutedUntil < 0) {
+        return { ok: false, reason: 'invalid mutedUntil' }
+      }
+      mutedUntil = entry.mutedUntil
+    }
+    out[scopeId] = {
+      ...(parsedBase.value ?? {}),
+      ...(mutedUntil === undefined ? {} : { mutedUntil }),
+    }
+    count += 1
+    if (count > 200) break
+  }
+  return { ok: true, value: count > 0 ? out : undefined }
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
@@ -161,6 +266,15 @@ function parseDeviceOverrides(
     hideContent?: boolean
     clickBehavior?: DevicePreferenceOverrides['clickBehavior']
     events?: Partial<Record<NotificationEventKind, EventNotifyMode>>
+    quietHours?: QuietHoursRule
+    minDurationSeconds?: number
+    minIntervalSeconds?: number
+    soundEnabled?: boolean
+    titleTemplate?: string
+    bodyTemplate?: string
+    workspaceOverrides?: Readonly<Record<string, ScopeNotificationOverride>>
+    sessionOverrides?: Readonly<Record<string, ScopeNotificationOverride>>
+    crossDeviceCompensation?: CrossDeviceCompensationConfig
   } = {}
 
   if (raw.when !== undefined) {
@@ -215,6 +329,56 @@ function parseDeviceOverrides(
     if (hasEvent) {
       normalized.events = events
     }
+  }
+  if (raw.quietHours !== undefined) {
+    const qh = parseQuietHours(raw.quietHours)
+    if (!qh) return { ok: false, reason: 'invalid overrides.quietHours' }
+    normalized.quietHours = qh
+  }
+  if (raw.minDurationSeconds !== undefined) {
+    if (typeof raw.minDurationSeconds !== 'number' || !Number.isFinite(raw.minDurationSeconds) || raw.minDurationSeconds < 0) {
+      return { ok: false, reason: 'invalid overrides.minDurationSeconds' }
+    }
+    normalized.minDurationSeconds = clampSeconds(raw.minDurationSeconds, 0, 3600)
+  }
+  if (raw.minIntervalSeconds !== undefined) {
+    if (typeof raw.minIntervalSeconds !== 'number' || !Number.isFinite(raw.minIntervalSeconds) || raw.minIntervalSeconds < 0) {
+      return { ok: false, reason: 'invalid overrides.minIntervalSeconds' }
+    }
+    normalized.minIntervalSeconds = clampSeconds(raw.minIntervalSeconds, 0, 3600)
+  }
+  if (raw.soundEnabled !== undefined) {
+    if (typeof raw.soundEnabled !== 'boolean') {
+      return { ok: false, reason: 'invalid overrides.soundEnabled' }
+    }
+    normalized.soundEnabled = raw.soundEnabled
+  }
+  if (raw.titleTemplate !== undefined) {
+    if (typeof raw.titleTemplate !== 'string' || raw.titleTemplate.length > 160) {
+      return { ok: false, reason: 'invalid overrides.titleTemplate' }
+    }
+    normalized.titleTemplate = raw.titleTemplate
+  }
+  if (raw.bodyTemplate !== undefined) {
+    if (typeof raw.bodyTemplate !== 'string' || raw.bodyTemplate.length > 300) {
+      return { ok: false, reason: 'invalid overrides.bodyTemplate' }
+    }
+    normalized.bodyTemplate = raw.bodyTemplate
+  }
+  if (raw.workspaceOverrides !== undefined) {
+    const wsRes = parseScopeOverridesMap(raw.workspaceOverrides)
+    if (!wsRes.ok) return wsRes
+    if (wsRes.value) normalized.workspaceOverrides = wsRes.value
+  }
+  if (raw.sessionOverrides !== undefined) {
+    const sessRes = parseScopeOverridesMap(raw.sessionOverrides)
+    if (!sessRes.ok) return sessRes
+    if (sessRes.value) normalized.sessionOverrides = sessRes.value
+  }
+  if (raw.crossDeviceCompensation !== undefined) {
+    const cd = parseCrossDeviceConfig(raw.crossDeviceCompensation)
+    if (!cd) return { ok: false, reason: 'invalid overrides.crossDeviceCompensation' }
+    normalized.crossDeviceCompensation = cd
   }
 
   return {

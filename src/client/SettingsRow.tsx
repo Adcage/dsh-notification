@@ -20,6 +20,7 @@ import {
 import type { NotificationPushDeviceSummary } from '../protocol.ts'
 import { canSendDeviceNotification, type NotificationPermissionState } from './device-preference.ts'
 import type { NotificationLocaleKey, NotificationTranslate } from './locales.ts'
+import type { NotificationHistoryEntry } from './notification-history.ts'
 
 export type DeviceOverrideRestoreTarget =
   | keyof Omit<DevicePreferenceOverrides, 'events'>
@@ -77,6 +78,12 @@ export interface SettingsRowProps {
   readonly currentDeviceId?: string | null
   readonly onToggleBackgroundPush?: (nextEnabled: boolean) => void
   readonly onRevokePushDevice?: (deviceId: string) => void
+  /** Phase 08 sound preview & bounded local notification history (optional). */
+  readonly soundFeedbackMessage?: string | null
+  readonly onPreviewSound?: () => void
+  readonly notificationHistory?: readonly NotificationHistoryEntry[]
+  readonly onClearNotificationHistory?: () => void
+  readonly onOpenHistorySession?: (sessionId: string) => void
 }
 
 const PREVIEW_LENGTH_PRESETS = [50, 100, 120, 200] as const
@@ -120,6 +127,10 @@ const DIAGNOSTIC_REASON_KEYS: Record<string, NotificationLocaleKey> = {
   'session-unavailable': 'diagnostics.reason.session-unavailable',
   'manual-open': 'diagnostics.reason.manual-open',
   'mutex-degraded': 'diagnostics.reason.mutex-degraded',
+  'quiet-hours': 'diagnostics.reason.quiet-hours',
+  'min-duration': 'diagnostics.reason.min-duration',
+  'min-interval': 'diagnostics.reason.min-interval',
+  'session-muted': 'diagnostics.reason.session-muted',
 }
 
 const PERMISSION_READINESS_KEYS: Record<NotificationPermissionState, NotificationLocaleKey> = {
@@ -336,8 +347,14 @@ export function SettingsRow({
   currentDeviceId = null,
   onToggleBackgroundPush,
   onRevokePushDevice,
+  soundFeedbackMessage = null,
+  onPreviewSound,
+  notificationHistory,
+  onClearNotificationHistory,
+  onOpenHistorySession,
 }: SettingsRowProps): ReactElement {
   const [eventsExpanded, setEventsExpanded] = useState(false)
+  const [advancedExpanded, setAdvancedExpanded] = useState(false)
   const [moreExpanded, setMoreExpanded] = useState(false)
 
   const effectiveChecked = canSendDeviceNotification(enabled, permission)
@@ -1093,6 +1110,359 @@ export function SettingsRow({
     </div>
   ) : null
 
+  const advancedSection = (
+    <div className="dsh-notif-section">
+      <button
+        type="button"
+        className="dsh-notif-expand-btn"
+        data-section="advanced"
+        aria-expanded={advancedExpanded}
+        aria-controls="dsh-notif-advanced-panel"
+        onClick={() => {
+          setAdvancedExpanded((prev) => !prev)
+        }}
+      >
+        <span className="dsh-notif-expand-copy">
+          <span className="dsh-notif-title">{t('advanced.sectionTitle')}</span>
+          <span className="dsh-notif-desc">{t('advanced.summary')}</span>
+        </span>
+        <ChevronIcon />
+      </button>
+
+      {advancedExpanded && (
+        <div id="dsh-notif-advanced-panel" className="dsh-notif-panel">
+          <div className="dsh-notif-field">
+            <div className="dsh-notif-copy">
+              <div className="dsh-notif-title-line">
+                <span className="dsh-notif-label">{t('quietHours.label')}</span>
+                <span className="dsh-notif-scope-tag">{t('scope.thisDevice')}</span>
+              </div>
+              <div className="dsh-notif-desc">{t('quietHours.description')}</div>
+            </div>
+            <div className="dsh-notif-control">
+              <ToggleSwitch
+                checked={effective.quietHours.enabled}
+                disabled={devicePrefsDisabled}
+                label={t('quietHours.label')}
+                dataSetting="quiet-hours-enabled"
+                onChange={(next) => {
+                  updateDeviceOverride({
+                    quietHours: { ...effective.quietHours, enabled: next },
+                  })
+                }}
+              />
+            </div>
+          </div>
+
+          {effective.quietHours.enabled && (
+            <>
+              <div className="dsh-notif-field">
+                <span className="dsh-notif-label">{t('quietHours.start')}</span>
+                <div className="dsh-notif-control">
+                  <input
+                    type="time"
+                    className="dsh-notif-select"
+                    data-setting="quiet-hours-start"
+                    aria-label={t('quietHours.start')}
+                    value={effective.quietHours.start}
+                    disabled={devicePrefsDisabled}
+                    onChange={(event) => {
+                      updateDeviceOverride({
+                        quietHours: { ...effective.quietHours, start: event.target.value },
+                      })
+                    }}
+                  />
+                </div>
+              </div>
+              <div className="dsh-notif-field">
+                <span className="dsh-notif-label">{t('quietHours.end')}</span>
+                <div className="dsh-notif-control">
+                  <input
+                    type="time"
+                    className="dsh-notif-select"
+                    data-setting="quiet-hours-end"
+                    aria-label={t('quietHours.end')}
+                    value={effective.quietHours.end}
+                    disabled={devicePrefsDisabled}
+                    onChange={(event) => {
+                      updateDeviceOverride({
+                        quietHours: { ...effective.quietHours, end: event.target.value },
+                      })
+                    }}
+                  />
+                </div>
+              </div>
+              <div className="dsh-notif-field">
+                <span className="dsh-notif-label">{t('quietHours.allowWait')}</span>
+                <div className="dsh-notif-control">
+                  <ToggleSwitch
+                    checked={effective.quietHours.allowWaitEvents}
+                    disabled={devicePrefsDisabled}
+                    label={t('quietHours.allowWait')}
+                    dataSetting="quiet-hours-allow-wait"
+                    onChange={(next) => {
+                      updateDeviceOverride({
+                        quietHours: { ...effective.quietHours, allowWaitEvents: next },
+                      })
+                    }}
+                  />
+                </div>
+              </div>
+            </>
+          )}
+
+          <div className="dsh-notif-field">
+            <div className="dsh-notif-copy">
+              <span className="dsh-notif-label">{t('minDuration.label')}</span>
+              <div className="dsh-notif-desc">{t('minDuration.description')}</div>
+            </div>
+            <div className="dsh-notif-control">
+              <select
+                className="dsh-notif-select"
+                data-setting="min-duration"
+                aria-label={t('minDuration.label')}
+                value={String(effective.minDurationSeconds)}
+                disabled={devicePrefsDisabled}
+                onChange={(event) => {
+                  updateDeviceOverride({ minDurationSeconds: Number(event.target.value) })
+                }}
+              >
+                {[0, 10, 30, 60, 300].map((sec) => (
+                  <option key={sec} value={String(sec)}>
+                    {`${sec} ${t('unit.seconds')}`}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="dsh-notif-field">
+            <div className="dsh-notif-copy">
+              <span className="dsh-notif-label">{t('minInterval.label')}</span>
+              <div className="dsh-notif-desc">{t('minInterval.description')}</div>
+            </div>
+            <div className="dsh-notif-control">
+              <select
+                className="dsh-notif-select"
+                data-setting="min-interval"
+                aria-label={t('minInterval.label')}
+                value={String(effective.minIntervalSeconds)}
+                disabled={devicePrefsDisabled}
+                onChange={(event) => {
+                  updateDeviceOverride({ minIntervalSeconds: Number(event.target.value) })
+                }}
+              >
+                <option value="0">{`0 ${t('unit.seconds')}`}</option>
+                <option value="30">{`30 ${t('unit.seconds')}`}</option>
+                <option value="60">{`1 ${t('unit.minutes')}`}</option>
+                <option value="300">{`5 ${t('unit.minutes')}`}</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="dsh-notif-field">
+            <div className="dsh-notif-copy">
+              <span className="dsh-notif-label">{t('sound.label')}</span>
+              <div className="dsh-notif-desc">{t('sound.description')}</div>
+            </div>
+            <div className="dsh-notif-control">
+              <ToggleSwitch
+                checked={effective.soundEnabled}
+                disabled={devicePrefsDisabled}
+                label={t('sound.label')}
+                dataSetting="sound-enabled"
+                onChange={(next) => {
+                  updateDeviceOverride({ soundEnabled: next })
+                }}
+              />
+              {onPreviewSound && (
+                <button
+                  type="button"
+                  className="dsh-notif-btn"
+                  data-action="preview-sound"
+                  disabled={busy}
+                  onClick={onPreviewSound}
+                >
+                  {t('sound.previewButton')}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {soundFeedbackMessage && (
+            <div className="dsh-notif-note" role="status">
+              {soundFeedbackMessage}
+            </div>
+          )}
+
+          {!effective.hideContent && (
+            <div className="dsh-notif-subsection" data-section="templates">
+              <div className="dsh-notif-note">{t('template.hint')}</div>
+              <div className="dsh-notif-field">
+                <span className="dsh-notif-label">{t('template.titleLabel')}</span>
+                <div className="dsh-notif-control">
+                  <input
+                    type="text"
+                    className="dsh-notif-select"
+                    data-setting="title-template"
+                    aria-label={t('template.titleLabel')}
+                    maxLength={160}
+                    value={deviceOverrides.titleTemplate ?? ''}
+                    disabled={devicePrefsDisabled}
+                    onChange={(event) => {
+                      const val = event.target.value
+                      if (val.trim().length === 0) {
+                        restoreDeviceField('titleTemplate')
+                      } else {
+                        updateDeviceOverride({ titleTemplate: val })
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+              <div className="dsh-notif-field">
+                <span className="dsh-notif-label">{t('template.bodyLabel')}</span>
+                <div className="dsh-notif-control">
+                  <input
+                    type="text"
+                    className="dsh-notif-select"
+                    data-setting="body-template"
+                    aria-label={t('template.bodyLabel')}
+                    maxLength={300}
+                    value={deviceOverrides.bodyTemplate ?? ''}
+                    disabled={devicePrefsDisabled}
+                    onChange={(event) => {
+                      const val = event.target.value
+                      if (val.trim().length === 0) {
+                        restoreDeviceField('bodyTemplate')
+                      } else {
+                        updateDeviceOverride({ bodyTemplate: val })
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="dsh-notif-field">
+            <div className="dsh-notif-copy">
+              <span className="dsh-notif-label">{t('crossDevice.label')}</span>
+              <div className="dsh-notif-desc">{t('crossDevice.description')}</div>
+            </div>
+            <div className="dsh-notif-control">
+              <ToggleSwitch
+                checked={effective.crossDeviceCompensation.enabled}
+                disabled={devicePrefsDisabled}
+                label={t('crossDevice.label')}
+                dataSetting="cross-device-enabled"
+                onChange={(next) => {
+                  updateDeviceOverride({
+                    crossDeviceCompensation: {
+                      ...effective.crossDeviceCompensation,
+                      enabled: next,
+                    },
+                  })
+                }}
+              />
+            </div>
+          </div>
+
+          {effective.crossDeviceCompensation.enabled && (
+            <div className="dsh-notif-field">
+              <span className="dsh-notif-label">{t('crossDevice.delayLabel')}</span>
+              <div className="dsh-notif-control">
+                <select
+                  className="dsh-notif-select"
+                  data-setting="cross-device-delay"
+                  aria-label={t('crossDevice.delayLabel')}
+                  value={String(effective.crossDeviceCompensation.delaySeconds)}
+                  disabled={devicePrefsDisabled}
+                  onChange={(event) => {
+                    updateDeviceOverride({
+                      crossDeviceCompensation: {
+                        ...effective.crossDeviceCompensation,
+                        delaySeconds: Number(event.target.value),
+                      },
+                    })
+                  }}
+                >
+                  {[15, 30, 60, 120].map((sec) => (
+                    <option key={sec} value={String(sec)}>
+                      {`${sec} ${t('unit.seconds')}`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+
+  const historySection =
+    variant === 'main-page' && notificationHistory !== undefined ? (
+      <div className="dsh-notif-section" data-section="history">
+        <div className="dsh-notif-field">
+          <div className="dsh-notif-copy">
+            <div className="dsh-notif-title">{t('history.sectionTitle')}</div>
+            <div className="dsh-notif-desc">{t('history.description')}</div>
+          </div>
+          {onClearNotificationHistory && notificationHistory.length > 0 && (
+            <button
+              type="button"
+              className="dsh-notif-link-btn"
+              data-action="clear-history"
+              onClick={onClearNotificationHistory}
+            >
+              {t('history.clearButton')}
+            </button>
+          )}
+        </div>
+        {notificationHistory.length === 0 ? (
+          <div className="dsh-notif-note">{t('history.empty')}</div>
+        ) : (
+          <ul className="dsh-notif-diag-list">
+            {notificationHistory.map((item) => {
+              const kindLabel =
+                item.kind === 'test'
+                  ? t('diagnostics.kind.test')
+                  : t(EVENT_KIND_KEYS[item.kind] ?? 'events.kind.completed')
+              return (
+                <li key={item.id} className="dsh-notif-diag-item">
+                  <div className="dsh-notif-field">
+                    <div className="dsh-notif-copy">
+                      <div className="dsh-notif-diag-meta">
+                        <span>{formatDiagnosticTime(item.time)}</span>
+                        <span>{kindLabel}</span>
+                        {item.workspaceName && <span>{item.workspaceName}</span>}
+                      </div>
+                      {item.sessionTitle && (
+                        <div className="dsh-notif-label">{item.sessionTitle}</div>
+                      )}
+                    </div>
+                    {item.sessionId && onOpenHistorySession && (
+                      <button
+                        type="button"
+                        className="dsh-notif-link-btn"
+                        data-open-history-session={item.sessionId}
+                        onClick={() => {
+                          onOpenHistorySession(item.sessionId!)
+                        }}
+                      >
+                        {t('history.openSession')}
+                      </button>
+                    )}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </div>
+    ) : null
+
   if (variant === 'settings-page' || variant === 'main-page') {
     const pageClassName =
       variant === 'main-page' ? 'dsh-notif-page dsh-notif-page--main' : 'dsh-notif-page'
@@ -1110,6 +1480,8 @@ export function SettingsRow({
           <section className="dsh-notif-card">{preferencesSection}</section>
           <section className="dsh-notif-card">{eventsSection}</section>
           {pushSection && <section className="dsh-notif-card">{pushSection}</section>}
+          <section className="dsh-notif-card">{advancedSection}</section>
+          {historySection && <section className="dsh-notif-card">{historySection}</section>}
           <section className="dsh-notif-card">{moreSection}</section>
         </div>
       </div>
@@ -1122,6 +1494,7 @@ export function SettingsRow({
       {preferencesSection}
       {eventsSection}
       {pushSection}
+      {advancedSection}
       {moreSection}
     </div>
   )

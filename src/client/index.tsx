@@ -81,6 +81,13 @@ import {
   type NotificationClickPayload as RouterClickPayload,
 } from './notification-click.ts'
 import {
+  appendNotificationHistory,
+  clearNotificationHistory,
+  readNotificationHistory,
+  type NotificationHistoryEntry,
+} from './notification-history.ts'
+import { playNotificationChime } from './notification-sound.ts'
+import {
   PendingInteractionObserver,
   type PendingInteractionLike,
 } from './pending-interactions.ts'
@@ -269,6 +276,8 @@ export interface ControllerSnapshot {
   readonly pushStatusKey: NotificationLocaleKey | null
   readonly pushDevices: readonly NotificationPushDeviceSummary[]
   readonly currentDeviceId: string | null
+  readonly soundFeedbackKey: NotificationLocaleKey | null
+  readonly notificationHistory: readonly NotificationHistoryEntry[]
 }
 
 export interface DeviceNotificationControllerOptions {
@@ -571,6 +580,7 @@ export class DeviceNotificationController {
   private pollAbort: AbortController | undefined
   private pollGeneration = 0
   private hostPollMode: HostPollMode = 'idle'
+  private readonly lastNotifiedAtBySession = new Map<string, number>()
 
   private storageUnsubscribe: (() => void) | undefined
   private tabCoordinator: TabCoordinator | undefined
@@ -631,6 +641,8 @@ export class DeviceNotificationController {
       pushStatusKey: null,
       pushDevices: [],
       currentDeviceId: null,
+      soundFeedbackKey: null,
+      notificationHistory: [],
     }
 
     this.permissionCoordinator = new PermissionRequestCoordinator({
@@ -761,6 +773,7 @@ export class DeviceNotificationController {
   }
 
   private teardownScopeResources(): void {
+    this.lastNotifiedAtBySession.clear()
     this.stopPollLoop()
     this.clearPendingActionAcks()
 
@@ -866,11 +879,34 @@ export class DeviceNotificationController {
     this.resetPendingObserverBaseline(scopeKey)
 
     const deviceId = getOrCreateDeviceId(storage ?? null, origin, scopeKey)
+    const initialHistory = readNotificationHistory(origin, scopeKey, storage ?? null)
     this.update({
       currentDeviceId: deviceId,
       pushSupported: getWebPushSupportStatus() === 'supported',
+      notificationHistory: initialHistory,
+      soundFeedbackKey: null,
     })
     void this.refreshPushState()
+  }
+
+  async previewSound(): Promise<void> {
+    if (this.disposed) return
+    this.update({ soundFeedbackKey: null })
+    const res = await playNotificationChime()
+    if (this.disposed) return
+    if (!res.ok) {
+      this.update({
+        soundFeedbackKey:
+          res.reason === 'autoplay-blocked' ? 'sound.autoplayBlocked' : 'sound.unsupported',
+      })
+    }
+  }
+
+  clearHistory(): void {
+    const scopeKey = this.snapshot.scopeKey
+    if (!scopeKey || this.disposed) return
+    clearNotificationHistory(this.resolveOrigin(), scopeKey, this.resolveStorage() ?? null)
+    this.update({ notificationHistory: [] })
   }
 
   private sendOnlineAck(eventId: string, outcome: OnlineAckOutcomeWire): void {
@@ -1492,6 +1528,8 @@ export class DeviceNotificationController {
       initialPermission = await this.permissionCoordinator.tryRequest('pre-notify')
       if (this.disposed || signal?.aborted || this.snapshot.scopeKey !== scopeKey) return
     }
+    const evalNowMs = this.now()
+    const lastSessionNotifiedAtMs = this.lastNotifiedAtBySession.get(event.sessionId)
     const decision = evaluateNotificationPolicy({
       event,
       deviceEnabled: this.snapshot.enabled,
@@ -1503,6 +1541,8 @@ export class DeviceNotificationController {
       sharedDefaults: this.snapshot.sharedDefaults,
       deviceOverrides: this.snapshot.deviceOverrides,
       configReliable: this.snapshot.configReliable,
+      nowMs: evalNowMs,
+      ...(lastSessionNotifiedAtMs === undefined ? {} : { lastSessionNotifiedAtMs }),
     })
 
     if (!decision.deliver) {
@@ -1524,6 +1564,7 @@ export class DeviceNotificationController {
       const freshForeground = coordinator.disposed
         ? 'unknown'
         : coordinator.getAggregatedForegroundState(event.sessionId)
+      const freshLastNotified = this.lastNotifiedAtBySession.get(event.sessionId)
       return evaluateNotificationPolicy({
         event,
         deviceEnabled: this.snapshot.enabled,
@@ -1535,6 +1576,8 @@ export class DeviceNotificationController {
         sharedDefaults: this.snapshot.sharedDefaults,
         deviceOverrides: this.snapshot.deviceOverrides,
         configReliable: this.snapshot.configReliable,
+        nowMs: this.now(),
+        ...(freshLastNotified === undefined ? {} : { lastSessionNotifiedAtMs: freshLastNotified }),
       })
     }
 
@@ -1638,12 +1681,23 @@ export class DeviceNotificationController {
           }
         }
 
+        const effectiveForFormat = resolveEffectiveNotificationPolicy(
+          this.snapshot.sharedDefaults,
+          this.snapshot.deviceOverrides,
+          { configReliable: this.snapshot.configReliable, sessionId: event.sessionId, nowMs: this.now() },
+        )
         const formatted = buildNotificationContent(fullEvent, {
           hideContent: freshDecision.allowedFields.hideContent,
           showWorkspaceName: freshDecision.allowedFields.includeWorkspace,
           showPreview: freshDecision.allowedFields.includePreview,
           previewLength: freshDecision.allowedFields.maxPreviewLength,
           locale: this.resolveActiveLocale(),
+          ...(effectiveForFormat.titleTemplate === undefined
+            ? {}
+            : { titleTemplate: effectiveForFormat.titleTemplate }),
+          ...(effectiveForFormat.bodyTemplate === undefined
+            ? {}
+            : { bodyTemplate: effectiveForFormat.bodyTemplate }),
         })
 
         const clickPayload: BrowserNotificationClickPayload = {
@@ -1677,9 +1731,32 @@ export class DeviceNotificationController {
         )
 
         if (shown.ok) {
+          const shownTime = this.now()
+          this.lastNotifiedAtBySession.set(event.sessionId, shownTime)
           this.sendOnlineAck(event.eventId, 'system-requested')
+          if (effectiveForFormat.soundEnabled) {
+            void playNotificationChime()
+          }
+          const updatedHistory = appendNotificationHistory(
+            this.resolveOrigin(),
+            scopeKey,
+            {
+              id: event.eventId,
+              time: shownTime,
+              kind: event.kind,
+              sessionId: event.sessionId,
+              ...(fullEvent.title === undefined ? {} : { sessionTitle: fullEvent.title }),
+              ...(fullEvent.workspaceName === undefined
+                ? {}
+                : { workspaceName: fullEvent.workspaceName }),
+              outcome: 'system-requested',
+              hideContent: freshDecision.allowedFields.hideContent,
+            },
+            this.resolveStorage() ?? null,
+          )
+          this.update({ notificationHistory: updatedHistory })
           this.appendDiagnostic({
-            time: this.now(),
+            time: shownTime,
             kind: event.kind,
             outcome: 'system-requested',
             reasonCode: 'system-requested',
@@ -2653,6 +2730,17 @@ export function apply(ctx: ClientContextLike): void {
           }}
           onRevokePushDevice={(deviceId) => {
             void controller.revokePushDevice(deviceId)
+          }}
+          soundFeedbackMessage={snap.soundFeedbackKey ? t(snap.soundFeedbackKey) : null}
+          onPreviewSound={() => {
+            void controller.previewSound()
+          }}
+          notificationHistory={snap.notificationHistory}
+          onClearNotificationHistory={() => {
+            controller.clearHistory()
+          }}
+          onOpenHistorySession={(sessionId) => {
+            void controller.manualOpenSession(sessionId)
           }}
           t={t}
         />

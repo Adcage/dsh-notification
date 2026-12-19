@@ -4,17 +4,23 @@ import {
   CLICK_BEHAVIOR_VALUES,
   DEFAULT_EVENT_RULES,
   DEFAULT_PREVIEW_LENGTH,
+  DEFAULT_QUIET_HOURS,
   DEFAULT_SHARED_NOTIFICATION_DEFAULTS,
   EVENT_NOTIFY_MODES,
   NOTIFY_WHEN_VALUES,
   evaluateNotificationPolicy,
+  isWithinQuietHours,
   normalizeSharedDefaults,
+  parseTimeMinutes,
   resolveEffectiveNotificationPolicy,
   type ClickBehavior,
+  type CrossDeviceCompensationConfig,
   type DeviceForegroundState,
   type DevicePreferenceOverrides,
   type NotifyWhen,
   type PolicyEvaluationInput,
+  type QuietHoursRule,
+  type ScopeNotificationOverride,
   type SharedNotificationDefaults,
 } from '../src/notification-policy.ts'
 
@@ -545,6 +551,569 @@ describe('T05: notification policy, defaults, and inheritance', () => {
           expect(decision.clickBehavior).toBe(clickBehavior)
         }
       }
+    })
+  })
+})
+
+function localTimeMs(hour: number, minute: number): number {
+  return new Date(2026, 5, 15, hour, minute, 0, 0).getTime()
+}
+
+describe('Phase 08: 4-layer inheritance, quiet hours, mute, minDuration, minInterval', () => {
+  describe('parseTimeMinutes & isWithinQuietHours', () => {
+    it('exports DEFAULT_QUIET_HOURS with safe disabled defaults', () => {
+      expect(DEFAULT_QUIET_HOURS).toEqual({
+        enabled: false,
+        start: '23:00',
+        end: '08:00',
+        allowWaitEvents: true,
+      })
+    })
+
+    it('strictly validates HH:MM in 00:00..23:59', () => {
+      expect(parseTimeMinutes('00:00')).toBe(0)
+      expect(parseTimeMinutes('08:30')).toBe(510)
+      expect(parseTimeMinutes('23:59')).toBe(1439)
+
+      const invalid = [
+        '',
+        '8:00',
+        '08:5',
+        '24:00',
+        '23:60',
+        '-1:00',
+        '08:00:00',
+        ' 08:00',
+        '08:00 ',
+        'ab:cd',
+      ]
+      for (const value of invalid) {
+        expect(parseTimeMinutes(value), `expected invalid for "${value}"`).toBeUndefined()
+      }
+    })
+
+    it('evaluates same-day quiet hours [start, end) accurately', () => {
+      const rule: QuietHoursRule = {
+        enabled: true,
+        start: '09:00',
+        end: '17:00',
+        allowWaitEvents: true,
+      }
+      expect(isWithinQuietHours(rule, localTimeMs(8, 59))).toBe(false)
+      expect(isWithinQuietHours(rule, localTimeMs(9, 0))).toBe(true)
+      expect(isWithinQuietHours(rule, localTimeMs(12, 30))).toBe(true)
+      expect(isWithinQuietHours(rule, localTimeMs(16, 59))).toBe(true)
+      expect(isWithinQuietHours(rule, localTimeMs(17, 0))).toBe(false)
+    })
+
+    it('evaluates midnight-wrapping quiet hours (e.g. 23:00..08:00) accurately', () => {
+      const rule: QuietHoursRule = {
+        enabled: true,
+        start: '23:00',
+        end: '08:00',
+        allowWaitEvents: true,
+      }
+      expect(isWithinQuietHours(rule, localTimeMs(22, 59))).toBe(false)
+      expect(isWithinQuietHours(rule, localTimeMs(23, 0))).toBe(true)
+      expect(isWithinQuietHours(rule, localTimeMs(23, 59))).toBe(true)
+      expect(isWithinQuietHours(rule, localTimeMs(0, 0))).toBe(true)
+      expect(isWithinQuietHours(rule, localTimeMs(7, 59))).toBe(true)
+      expect(isWithinQuietHours(rule, localTimeMs(8, 0))).toBe(false)
+      expect(isWithinQuietHours(rule, localTimeMs(14, 0))).toBe(false)
+    })
+
+    it('returns false when quiet hours are missing, disabled, invalid, or start === end', () => {
+      expect(isWithinQuietHours(undefined, localTimeMs(23, 30))).toBe(false)
+      expect(
+        isWithinQuietHours(
+          { enabled: false, start: '23:00', end: '08:00', allowWaitEvents: true },
+          localTimeMs(23, 30),
+        ),
+      ).toBe(false)
+      expect(
+        isWithinQuietHours(
+          { enabled: true, start: '22:00', end: '22:00', allowWaitEvents: true },
+          localTimeMs(22, 0),
+        ),
+      ).toBe(false)
+      expect(
+        isWithinQuietHours(
+          { enabled: true, start: '25:00', end: '08:00', allowWaitEvents: true },
+          localTimeMs(23, 30),
+        ),
+      ).toBe(false)
+    })
+  })
+
+  describe('4-layer inheritance and field resolution', () => {
+    it('resolves Phase 08 defaults when no overrides are provided', () => {
+      const policy = resolveEffectiveNotificationPolicy(DEFAULT_SHARED_NOTIFICATION_DEFAULTS)
+      expect(policy.quietHours).toEqual(DEFAULT_QUIET_HOURS)
+      expect(policy.minDurationSeconds).toBe(0)
+      expect(policy.minIntervalSeconds).toBe(0)
+      expect(policy.soundEnabled).toBe(false)
+      expect(policy.titleTemplate).toBeUndefined()
+      expect(policy.bodyTemplate).toBeUndefined()
+      expect(policy.crossDeviceCompensation).toEqual({ enabled: false, delaySeconds: 30 })
+      expect(policy.sessionMuted).toBe(false)
+    })
+
+    it('applies 4-layer inheritance: sharedDefaults -> workspaceOverride -> sessionOverride -> deviceOverrides', () => {
+      const workspaceRule: ScopeNotificationOverride = {
+        when: 'not-using-dsh',
+        showPreview: false,
+        previewLength: 80,
+        minDurationSeconds: 15,
+        minIntervalSeconds: 60,
+        soundEnabled: true,
+        titleTemplate: 'WS: {session}',
+        bodyTemplate: 'WS body: {preview}',
+        events: { completed: 'always', stopped: 'not-using-dsh' },
+      }
+      const sessionRule: ScopeNotificationOverride = {
+        when: 'always',
+        minDurationSeconds: 30,
+        titleTemplate: 'SESS: {session}',
+        events: { completed: 'off' },
+      }
+      const deviceOverrides: DevicePreferenceOverrides = {
+        workspaceOverrides: { 'ws-1': workspaceRule },
+        sessionOverrides: { 'sess-1': sessionRule },
+      }
+
+      // Layer 2: workspace overrides shared
+      const wsEffective = resolveEffectiveNotificationPolicy(
+        DEFAULT_SHARED_NOTIFICATION_DEFAULTS,
+        deviceOverrides,
+        { workspaceId: 'ws-1', sessionId: 'sess-other' },
+      )
+      expect(wsEffective.when).toBe('not-using-dsh')
+      expect(wsEffective.showPreview).toBe(false)
+      expect(wsEffective.previewLength).toBe(80)
+      expect(wsEffective.minDurationSeconds).toBe(15)
+      expect(wsEffective.minIntervalSeconds).toBe(60)
+      expect(wsEffective.soundEnabled).toBe(true)
+      expect(wsEffective.titleTemplate).toBe('WS: {session}')
+      expect(wsEffective.bodyTemplate).toBe('WS body: {preview}')
+      expect(wsEffective.resolvedEventRules.completed).toBe('always')
+      expect(wsEffective.resolvedEventRules.stopped).toBe('not-using-dsh')
+
+      // Layer 3: session overrides workspace while inheriting unset workspace fields
+      const sessEffective = resolveEffectiveNotificationPolicy(
+        DEFAULT_SHARED_NOTIFICATION_DEFAULTS,
+        deviceOverrides,
+        { workspaceId: 'ws-1', sessionId: 'sess-1' },
+      )
+      expect(sessEffective.when).toBe('always')
+      expect(sessEffective.showPreview).toBe(false)
+      expect(sessEffective.minDurationSeconds).toBe(30)
+      expect(sessEffective.minIntervalSeconds).toBe(60)
+      expect(sessEffective.soundEnabled).toBe(true)
+      expect(sessEffective.titleTemplate).toBe('SESS: {session}')
+      expect(sessEffective.bodyTemplate).toBe('WS body: {preview}')
+      expect(sessEffective.resolvedEventRules.completed).toBe('off')
+      expect(sessEffective.resolvedEventRules.stopped).toBe('not-using-dsh')
+
+      // Layer 4: explicit top-level deviceOverrides wins over session, workspace, and shared
+      const devEffective = resolveEffectiveNotificationPolicy(
+        DEFAULT_SHARED_NOTIFICATION_DEFAULTS,
+        {
+          ...deviceOverrides,
+          when: 'off',
+          minDurationSeconds: 45,
+          soundEnabled: false,
+          titleTemplate: 'DEV: {event}',
+          events: { completed: 'not-viewing-session' },
+        },
+        { workspaceId: 'ws-1', sessionId: 'sess-1' },
+      )
+      expect(devEffective.when).toBe('off')
+      expect(devEffective.minDurationSeconds).toBe(45)
+      expect(devEffective.minIntervalSeconds).toBe(60)
+      expect(devEffective.soundEnabled).toBe(false)
+      expect(devEffective.titleTemplate).toBe('DEV: {event}')
+      expect(devEffective.bodyTemplate).toBe('WS body: {preview}')
+      expect(devEffective.resolvedEventRules.completed).toBe('not-viewing-session')
+    })
+
+    it('restores parent inheritance when a workspace or session override is removed (restore-follow)', () => {
+      const base: DevicePreferenceOverrides = {
+        workspaceOverrides: {
+          'ws-1': { when: 'not-using-dsh', events: { approval: 'follow' } },
+        },
+        sessionOverrides: {
+          'sess-1': { when: 'always', events: { approval: 'off' } },
+        },
+      }
+      const withSession = resolveEffectiveNotificationPolicy(
+        DEFAULT_SHARED_NOTIFICATION_DEFAULTS,
+        base,
+        { workspaceId: 'ws-1', sessionId: 'sess-1' },
+      )
+      expect(withSession.when).toBe('always')
+      expect(withSession.resolvedEventRules.approval).toBe('off')
+
+      // Clear session override -> falls back to workspace override
+      const withoutSession = resolveEffectiveNotificationPolicy(
+        DEFAULT_SHARED_NOTIFICATION_DEFAULTS,
+        { workspaceOverrides: base.workspaceOverrides },
+        { workspaceId: 'ws-1', sessionId: 'sess-1' },
+      )
+      expect(withoutSession.when).toBe('not-using-dsh')
+      expect(withoutSession.resolvedEventRules.approval).toBe('not-using-dsh')
+
+      // Clear workspace override too -> falls back to shared defaults
+      const restoredShared = resolveEffectiveNotificationPolicy(
+        DEFAULT_SHARED_NOTIFICATION_DEFAULTS,
+        {},
+        { workspaceId: 'ws-1', sessionId: 'sess-1' },
+      )
+      expect(restoredShared.when).toBe('not-viewing-session')
+      expect(restoredShared.resolvedEventRules.approval).toBe('always')
+    })
+
+    it('never allows any layer to bypass hideContent or configReliable === false privacy floor', () => {
+      // 1. sharedDefaults.hideContent === true cannot be bypassed by workspace, session, or device
+      const sharedFloor = resolveEffectiveNotificationPolicy(
+        { ...DEFAULT_SHARED_NOTIFICATION_DEFAULTS, hideContent: true },
+        {
+          hideContent: false,
+          showPreview: true,
+          showWorkspaceName: true,
+          workspaceOverrides: { 'ws-1': { hideContent: false, showPreview: true } },
+          sessionOverrides: { 'sess-1': { hideContent: false, showPreview: true } },
+        },
+        { workspaceId: 'ws-1', sessionId: 'sess-1' },
+      )
+      expect(sharedFloor.hideContent).toBe(true)
+      expect(sharedFloor.showPreview).toBe(false)
+      expect(sharedFloor.showWorkspaceName).toBe(false)
+
+      // 2. deviceOverrides.hideContent === true cannot be bypassed by session/workspace
+      const deviceFloor = resolveEffectiveNotificationPolicy(
+        DEFAULT_SHARED_NOTIFICATION_DEFAULTS,
+        {
+          hideContent: true,
+          workspaceOverrides: { 'ws-1': { hideContent: false, showPreview: true } },
+          sessionOverrides: { 'sess-1': { hideContent: false, showPreview: true } },
+        },
+        { workspaceId: 'ws-1', sessionId: 'sess-1' },
+      )
+      expect(deviceFloor.hideContent).toBe(true)
+      expect(deviceFloor.showPreview).toBe(false)
+      expect(deviceFloor.showWorkspaceName).toBe(false)
+
+      // 3. configReliable === false cannot be bypassed by any layer
+      const unreliableFloor = resolveEffectiveNotificationPolicy(
+        DEFAULT_SHARED_NOTIFICATION_DEFAULTS,
+        {
+          hideContent: false,
+          workspaceOverrides: { 'ws-1': { hideContent: false, showPreview: true } },
+          sessionOverrides: { 'sess-1': { hideContent: false, showPreview: true } },
+        },
+        { configReliable: false, workspaceId: 'ws-1', sessionId: 'sess-1' },
+      )
+      expect(unreliableFloor.hideContent).toBe(true)
+      expect(unreliableFloor.showPreview).toBe(false)
+      expect(unreliableFloor.showWorkspaceName).toBe(false)
+    })
+
+    it('clamps minDurationSeconds, minIntervalSeconds, crossDeviceCompensation.delaySeconds, and template lengths', () => {
+      const low = resolveEffectiveNotificationPolicy(DEFAULT_SHARED_NOTIFICATION_DEFAULTS, {
+        minDurationSeconds: -50,
+        minIntervalSeconds: -10,
+        titleTemplate: '   ',
+        bodyTemplate: '  trimmed body  ',
+        crossDeviceCompensation: { enabled: true, delaySeconds: 1 } satisfies CrossDeviceCompensationConfig,
+      })
+      expect(low.minDurationSeconds).toBe(0)
+      expect(low.minIntervalSeconds).toBe(0)
+      expect(low.titleTemplate).toBeUndefined()
+      expect(low.bodyTemplate).toBe('trimmed body')
+      expect(low.crossDeviceCompensation).toEqual({ enabled: true, delaySeconds: 5 })
+
+      const high = resolveEffectiveNotificationPolicy(DEFAULT_SHARED_NOTIFICATION_DEFAULTS, {
+        minDurationSeconds: 99999,
+        minIntervalSeconds: 99999,
+        titleTemplate: 'A'.repeat(200),
+        bodyTemplate: 'B'.repeat(400),
+        crossDeviceCompensation: { enabled: true, delaySeconds: 9999 },
+      })
+      expect(high.minDurationSeconds).toBe(3600)
+      expect(high.minIntervalSeconds).toBe(3600)
+      expect(high.titleTemplate?.length).toBe(160)
+      expect(high.bodyTemplate?.length).toBe(300)
+      expect(high.crossDeviceCompensation).toEqual({ enabled: true, delaySeconds: 600 })
+    })
+
+    it('computes sessionMuted accurately based on mutedUntil vs nowMs', () => {
+      const overrides: DevicePreferenceOverrides = {
+        sessionOverrides: {
+          'sess-target': { mutedUntil: 1_700_000_060_000 },
+        },
+      }
+      expect(
+        resolveEffectiveNotificationPolicy(DEFAULT_SHARED_NOTIFICATION_DEFAULTS, overrides, {
+          sessionId: 'sess-target',
+          nowMs: 1_700_000_059_999,
+        }).sessionMuted,
+      ).toBe(true)
+
+      expect(
+        resolveEffectiveNotificationPolicy(DEFAULT_SHARED_NOTIFICATION_DEFAULTS, overrides, {
+          sessionId: 'sess-target',
+          nowMs: 1_700_000_060_000,
+        }).sessionMuted,
+      ).toBe(false)
+
+      expect(
+        resolveEffectiveNotificationPolicy(DEFAULT_SHARED_NOTIFICATION_DEFAULTS, overrides, {
+          sessionId: 'sess-target',
+        }).sessionMuted,
+      ).toBe(false)
+    })
+  })
+
+  describe('evaluateNotificationPolicy Phase 08 suppressions', () => {
+    it('suppresses with session-muted while mutedUntil > nowMs and resumes after expiry', () => {
+      const overrides: DevicePreferenceOverrides = {
+        sessionOverrides: {
+          'sess-target': { mutedUntil: 1_700_000_100_000 },
+        },
+      }
+
+      const muted = evaluateNotificationPolicy(
+        makeInput({
+          event: makeEvent('completed'),
+          deviceOverrides: overrides,
+          nowMs: 1_700_000_050_000,
+        }),
+      )
+      expect(muted).toEqual({
+        deliver: false,
+        outcome: 'suppressed',
+        reasonCode: 'session-muted',
+      })
+
+      const expired = evaluateNotificationPolicy(
+        makeInput({
+          event: makeEvent('completed'),
+          deviceOverrides: overrides,
+          nowMs: 1_700_000_100_000,
+        }),
+      )
+      expect(expired.deliver).toBe(true)
+    })
+
+    it('suppresses during quiet hours and honors allowWaitEvents for wait events', () => {
+      const quietAllowWait: QuietHoursRule = {
+        enabled: true,
+        start: '23:00',
+        end: '08:00',
+        allowWaitEvents: true,
+      }
+      const quietBlockWait: QuietHoursRule = {
+        enabled: true,
+        start: '23:00',
+        end: '08:00',
+        allowWaitEvents: false,
+      }
+
+      // Midnight (01:00): completed suppressed
+      expect(
+        evaluateNotificationPolicy(
+          makeInput({
+            event: makeEvent('completed'),
+            deviceOverrides: { quietHours: quietAllowWait },
+            nowMs: localTimeMs(1, 0),
+          }),
+        ),
+      ).toEqual({
+        deliver: false,
+        outcome: 'suppressed',
+        reasonCode: 'quiet-hours',
+      })
+
+      // Wait events bypass when allowWaitEvents=true
+      for (const kind of ['question', 'approval', 'plan-review'] as const) {
+        const res = evaluateNotificationPolicy(
+          makeInput({
+            event: makeEvent(kind),
+            deviceOverrides: { quietHours: quietAllowWait },
+            nowMs: localTimeMs(1, 0),
+          }),
+        )
+        expect(res.deliver, `wait kind=${kind} should bypass`).toBe(true)
+      }
+
+      // Wait events suppressed when allowWaitEvents=false
+      for (const kind of ['question', 'approval', 'plan-review'] as const) {
+        const res = evaluateNotificationPolicy(
+          makeInput({
+            event: makeEvent(kind),
+            deviceOverrides: { quietHours: quietBlockWait },
+            nowMs: localTimeMs(1, 0),
+          }),
+        )
+        expect(res).toEqual({
+          deliver: false,
+          outcome: 'suppressed',
+          reasonCode: 'quiet-hours',
+        })
+      }
+
+      // Outside quiet hours (12:00): completed delivered
+      expect(
+        evaluateNotificationPolicy(
+          makeInput({
+            event: makeEvent('completed'),
+            deviceOverrides: { quietHours: quietBlockWait },
+            nowMs: localTimeMs(12, 0),
+          }),
+        ).deliver,
+      ).toBe(true)
+    })
+
+    it('applies minDurationSeconds only to completed turns, never to failed or wait events', () => {
+      const overrides: DevicePreferenceOverrides = { minDurationSeconds: 10 }
+
+      // Short completed turn (< 10s) -> suppressed
+      expect(
+        evaluateNotificationPolicy(
+          makeInput({
+            event: { ...makeEvent('completed'), durationMs: 9_999 },
+            deviceOverrides: overrides,
+          }),
+        ),
+      ).toEqual({
+        deliver: false,
+        outcome: 'suppressed',
+        reasonCode: 'min-duration',
+      })
+
+      // Missing durationMs on completed -> treated as 0 -> suppressed
+      expect(
+        evaluateNotificationPolicy(
+          makeInput({
+            event: makeEvent('completed'),
+            deviceOverrides: overrides,
+          }),
+        ),
+      ).toEqual({
+        deliver: false,
+        outcome: 'suppressed',
+        reasonCode: 'min-duration',
+      })
+
+      // Exact threshold (10s) -> allowed
+      expect(
+        evaluateNotificationPolicy(
+          makeInput({
+            event: { ...makeEvent('completed'), durationMs: 10_000 },
+            deviceOverrides: overrides,
+          }),
+        ).deliver,
+      ).toBe(true)
+
+      // Failed and wait events are NEVER suppressed by minDurationSeconds
+      for (const kind of ['failed', 'question', 'approval', 'plan-review'] as const) {
+        expect(
+          evaluateNotificationPolicy(
+            makeInput({
+              event: { ...makeEvent(kind), durationMs: 500 },
+              deviceOverrides: overrides,
+            }),
+          ).deliver,
+          `kind=${kind} should not be suppressed by minDurationSeconds`,
+        ).toBe(true)
+      }
+    })
+
+    it('applies minIntervalSeconds to non-wait events only and allows after cooldown', () => {
+      const overrides: DevicePreferenceOverrides = { minIntervalSeconds: 60 }
+      const lastNotified = 1_700_000_000_000
+
+      // Within 60s -> completed and failed suppressed
+      for (const kind of ['completed', 'failed'] as const) {
+        expect(
+          evaluateNotificationPolicy(
+            makeInput({
+              event: makeEvent(kind),
+              deviceOverrides: overrides,
+              nowMs: lastNotified + 59_999,
+              lastSessionNotifiedAtMs: lastNotified,
+            }),
+          ),
+        ).toEqual({
+          deliver: false,
+          outcome: 'suppressed',
+          reasonCode: 'min-interval',
+        })
+      }
+
+      // Wait events are NOT suppressed by minIntervalSeconds
+      for (const kind of ['question', 'approval', 'plan-review'] as const) {
+        expect(
+          evaluateNotificationPolicy(
+            makeInput({
+              event: makeEvent(kind),
+              deviceOverrides: overrides,
+              nowMs: lastNotified + 1_000,
+              lastSessionNotifiedAtMs: lastNotified,
+            }),
+          ).deliver,
+          `wait kind=${kind} should not be throttled by minIntervalSeconds`,
+        ).toBe(true)
+      }
+
+      // At/after 60s -> allowed
+      expect(
+        evaluateNotificationPolicy(
+          makeInput({
+            event: makeEvent('completed'),
+            deviceOverrides: overrides,
+            nowMs: lastNotified + 60_000,
+            lastSessionNotifiedAtMs: lastNotified,
+          }),
+        ).deliver,
+      ).toBe(true)
+    })
+
+    it('respects workspaceId in evaluateNotificationPolicy and never lets scope overrides defeat deviceEnabled=false', () => {
+      const overrides: DevicePreferenceOverrides = {
+        workspaceOverrides: {
+          'ws-vip': { when: 'always', events: { completed: 'always' } },
+        },
+      }
+
+      // Workspace override allows while viewing target session
+      expect(
+        evaluateNotificationPolicy(
+          makeInput({
+            event: makeEvent('completed'),
+            foregroundState: 'viewing-target-session',
+            workspaceId: 'ws-vip',
+            deviceOverrides: overrides,
+          }),
+        ).deliver,
+      ).toBe(true)
+
+      // Still blocked when deviceEnabled is false
+      expect(
+        evaluateNotificationPolicy(
+          makeInput({
+            event: makeEvent('completed'),
+            deviceEnabled: false,
+            foregroundState: 'away',
+            workspaceId: 'ws-vip',
+            deviceOverrides: overrides,
+          }),
+        ),
+      ).toEqual({
+        deliver: false,
+        outcome: 'suppressed',
+        reasonCode: 'device-disabled',
+      })
     })
   })
 })

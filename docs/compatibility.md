@@ -6,9 +6,9 @@
 
 | 字段 | 值 |
 | --- | --- |
-| 插件包名与版本 | `@adcage/dsh-notification@0.2.0` |
-| 打包产物 | `dist/release-0.2.0/adcage-dsh-notification-0.2.0.tgz` |
-| SHA-256 | `D22931D1979B968804B147E6BD49E5F2A0B2FA83B6E59BCC6F8C9B1B0464228D` |
+| 插件包名与版本 | `@adcage/dsh-notification@0.3.0` |
+| 打包产物 | `dist/release-0.3.0/adcage-dsh-notification-0.3.0.tgz` |
+| SHA-256 | `B31D826BBC1A8A7881BC1B76C9158EA69F676BE29EA4089937A7321F72A22439` |
 | 包内容检查（`tar -tf`） | 仅含发布文件：`lib/`、`cordis.patch.yml`、`package.json`、`README.md`、`LICENSE` |
 | 当前 `engines.dsh` 声明 | `0.2.3-alpha.3`（严格收敛到已实机验证的版本） |
 | 测试宿主环境 | Windows / PowerShell 7 / Node.js `v24.22.0` / pnpm `10.18.1` |
@@ -19,6 +19,7 @@
 
 | 插件版本 | DSH 确切版本 | 状态 | 已通过的能力（实测证据） | 已知限制 / 未覆盖项 | 验证日期 |
 | --- | --- | --- | --- | --- | --- |
+| `@adcage/dsh-notification@0.3.0` | `0.2.3-alpha.3` | **已验证**（Phase 08 精细控制与跨设备协同工程基线） | 产物 `dist/release-0.3.0/adcage-dsh-notification-0.3.0.tgz`（SHA-256 `B31D826BBC1A8A7881BC1B76C9158EA69F676BE29EA4089937A7321F72A22439`）；`pnpm check` 22 个测试文件 / 304 项全过：4 层继承与隐私底线、跨午夜免打扰与等待放行、最短任务耗时（仅完成轮次）、同一会话最短通知间隔、Web Audio 轻柔提示音与自动播放拦截降级、安全单趟自定义模板（隐藏内容强制忽略模板）、按 `(origin, scopeKey)` 隔离的 50 条有界通知记录（不存正文）及默认关闭的跨设备补提醒协调器 | 完整双浏览器最终实机 E2E 与 Phase 09 合并后在终验统一回归 | 2026-12-20 |
 | `@adcage/dsh-notification@0.2.0` | `0.2.3-alpha.3` | **已验证**（Phase 07 后台 Web Push 工程基线） | 产物 `dist/release-0.2.0/adcage-dsh-notification-0.2.0.tgz`（SHA-256 `D22931D1979B968804B147E6BD49E5F2A0B2FA83B6E59BCC6F8C9B1B0464228D`）；`pnpm check` 19 个测试文件 / 254 项全过：零第三方运行依赖的 RFC 8292 VAPID ES256 JWT + RFC 8291 `aes128gcm` 端到端加解密往返、按 principal 隔离订阅持久化与 404/410 自动清理、B02 在线/后台双通道去重（`system-requested`/`suppressed`/`expired` 零补发、离线未确认隐私零正文外泄）、SW `push` 与 `pushsubscriptionchange`（保持零 `fetch`/零缓存/零 `clients.claim`）及独立页设备列表/撤销 UI | 真机物理锁屏/彻底退出浏览器/安卓强制停止（B01）待真机环境逐台实测登记 | 2026-12-20 |
 | `@adcage/dsh-notification@0.1.0` | `0.2.3-alpha.3` | **已验证**（Phase 06 首版完整回归：双浏览器真实会话轮次 E2E） | 产物 `dist/release-0.1.0/adcage-dsh-notification-0.1.0.tgz`（SHA-256 `E57A5906CD41D00FCB94418677B412E1813EFCBDD0771CF782F3FCE3395A79F6`）；`pnpm check` 16 个测试文件 / 213 项全过；隔离 profile（使用临时本地 Messages SSE 模拟服务、零触碰日常 profile）真实 Chrome `159.0.8154.59` 与 Edge `159.0.4402.55` 跑通完整真实 DSH 会话链路：输入提示 -> DSH 真实 AgentLoop 执行 -> `session/event` (`turn/end`) -> `/dsh-notification/poll` -> `/dsh-notification/event-detail` -> 弹出“端到端真实会话测试 · 回答完成”及去 Markdown 预览与耗时 -> 点击通知调用原生 `uiWorkspace.openSession` 从独立通知页准确切回目标会话 | 多版本 DSH（`0.2.2-rc.5` / `0.3.0-rc.4`）在当前网络下载全量包超时未能实机安装，故 `engines.dsh` 严格维持 `0.2.3-alpha.3`；HTTPS 穿透与安卓真机未测 | 2026-12-20 |
 | `@adcage/dsh-notification@0.1.0-alpha.4` | `0.2.3-alpha.3` | **已验证**（Phase 05.5 独立界面与默认开启，Chrome 159 & Edge 159 双浏览器 CDP E2E） | 产物 `dist/p55-0.1.0-alpha.4/adcage-dsh-notification-0.1.0-alpha.4.tgz`（SHA-256 `23E33CC41B46F04C683745BD10F54724A8D3C4DCF906965E9EC3362318A5DD02`）；`pnpm check` 16 个测试文件 / 213 项全过；隔离 profile `p55-0.1.0-alpha.4` 真实 Chrome `159.0.8154.59` 与 Edge `159.0.4402.55` CDP E2E 各 **12/12 通过**（0 异常）：进入自动索权、主界面左侧独立“通知”入口与独立页、一键授权提示条、设置弹窗左侧独立“通知”导航且“通用设置”无重复行、授权后开箱默认开启并自动注册窄作用域 `/dsh-notification/sw.js`（无根作用域劫持）、不手动切开关直接发送测试通知成功、390px 暗浅色零溢出、手动关闭后刷新保留关闭态 | 有头模式 OS 托盘视觉弹窗待人工目视；HTTPS 穿透与安卓真机未测；多版本 DSH 实机安装交接 Phase 06 | 2026-12-20 |

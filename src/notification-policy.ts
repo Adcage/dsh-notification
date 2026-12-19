@@ -11,6 +11,7 @@ import {
   MIN_PREVIEW_LENGTH,
   NOTIFICATION_EVENT_KINDS,
   isNotificationEventKind,
+  isWaitEventKind,
   type MinimalOnlineEvent,
   type NotificationEventKind,
   type NotificationOutcome,
@@ -39,6 +40,37 @@ export type ResolvedEventRules = {
 }
 
 export const DEFAULT_PREVIEW_LENGTH = 120
+export const MAX_MIN_DURATION_SECONDS = 3600
+export const MAX_MIN_INTERVAL_SECONDS = 3600
+export const MIN_CROSS_DEVICE_DELAY_SECONDS = 5
+export const MAX_CROSS_DEVICE_DELAY_SECONDS = 600
+export const DEFAULT_CROSS_DEVICE_DELAY_SECONDS = 30
+export const MAX_TITLE_TEMPLATE_LENGTH = 160
+export const MAX_BODY_TEMPLATE_LENGTH = 300
+
+export interface QuietHoursRule {
+  readonly enabled: boolean
+  readonly start: string
+  readonly end: string
+  readonly allowWaitEvents: boolean
+}
+
+export const DEFAULT_QUIET_HOURS: QuietHoursRule = Object.freeze({
+  enabled: false,
+  start: '23:00',
+  end: '08:00',
+  allowWaitEvents: true,
+})
+
+export interface CrossDeviceCompensationConfig {
+  readonly enabled: boolean
+  readonly delaySeconds: number
+}
+
+export const DEFAULT_CROSS_DEVICE_COMPENSATION: CrossDeviceCompensationConfig = Object.freeze({
+  enabled: false,
+  delaySeconds: DEFAULT_CROSS_DEVICE_DELAY_SECONDS,
+})
 
 export const DEFAULT_EVENT_RULES: EventRules = Object.freeze({
   completed: 'follow',
@@ -79,6 +111,22 @@ export interface DevicePreferenceOverrides {
   readonly hideContent?: boolean
   readonly clickBehavior?: ClickBehavior
   readonly events?: Partial<EventRules>
+  readonly quietHours?: QuietHoursRule
+  readonly minDurationSeconds?: number
+  readonly minIntervalSeconds?: number
+  readonly soundEnabled?: boolean
+  readonly titleTemplate?: string
+  readonly bodyTemplate?: string
+  readonly workspaceOverrides?: Readonly<Record<string, ScopeNotificationOverride>>
+  readonly sessionOverrides?: Readonly<Record<string, ScopeNotificationOverride>>
+  readonly crossDeviceCompensation?: CrossDeviceCompensationConfig
+}
+
+/** Per-workspace or per-session override layer (omits clickBehavior; adds optional session mute expiry). */
+export type ScopeNotificationOverride = Partial<
+  Omit<DevicePreferenceOverrides, 'clickBehavior'>
+> & {
+  readonly mutedUntil?: number
 }
 
 export const CONSERVATIVE_PRIVACY_OVERRIDES: DevicePreferenceOverrides = Object.freeze({
@@ -87,7 +135,14 @@ export const CONSERVATIVE_PRIVACY_OVERRIDES: DevicePreferenceOverrides = Object.
   showWorkspaceName: false,
 })
 
-/** Resolved combination of SharedNotificationDefaults + DevicePreferenceOverrides. */
+export interface ResolvePolicyOptions {
+  readonly configReliable?: boolean
+  readonly workspaceId?: string
+  readonly sessionId?: string
+  readonly nowMs?: number
+}
+
+/** Resolved combination of SharedNotificationDefaults + workspace/session/device overrides. */
 export interface EffectiveNotificationPolicy {
   readonly when: NotifyWhen
   readonly showWorkspaceName: boolean
@@ -97,6 +152,14 @@ export interface EffectiveNotificationPolicy {
   readonly clickBehavior: ClickBehavior
   readonly events: EventRules
   readonly resolvedEventRules: ResolvedEventRules
+  readonly quietHours: QuietHoursRule
+  readonly minDurationSeconds: number
+  readonly minIntervalSeconds: number
+  readonly soundEnabled: boolean
+  readonly titleTemplate?: string
+  readonly bodyTemplate?: string
+  readonly crossDeviceCompensation: CrossDeviceCompensationConfig
+  readonly sessionMuted: boolean
 }
 
 export type DeviceForegroundState =
@@ -119,6 +182,9 @@ export interface PolicyEvaluationInput {
   readonly sharedDefaults: SharedNotificationDefaults
   readonly deviceOverrides?: DevicePreferenceOverrides
   readonly configReliable?: boolean
+  readonly workspaceId?: string
+  readonly nowMs?: number
+  readonly lastSessionNotifiedAtMs?: number
 }
 
 export interface PolicyAllowedFields {
@@ -138,6 +204,10 @@ export type PolicyReasonCode =
   | 'rule-off'
   | 'viewing-target-session'
   | 'using-dsh'
+  | 'session-muted'
+  | 'quiet-hours'
+  | 'min-duration'
+  | 'min-interval'
   | 'allowed'
 
 export type PolicyDecision =
@@ -174,6 +244,96 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const proto = Object.getPrototypeOf(value)
   return proto === Object.prototype || proto === null
+}
+
+const HHMM_PATTERN = /^(\d{2}):(\d{2})$/
+
+/** Validate strict HH:MM (00:00..23:59) and return minutes since midnight, or undefined if invalid. */
+export function parseTimeMinutes(hhmm: string): number | undefined {
+  if (typeof hhmm !== 'string') return undefined
+  const match = HHMM_PATTERN.exec(hhmm)
+  if (!match) return undefined
+  const hours = Number(match[1])
+  const minutes = Number(match[2])
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return undefined
+  return hours * 60 + minutes
+}
+
+/**
+ * Evaluate whether `nowMs` (in local clock time) falls inside `[start, end)` quiet hours.
+ * Supports normal same-day windows (09:00..17:00) and midnight-wrapping windows (23:00..08:00).
+ */
+export function isWithinQuietHours(rule: QuietHoursRule | undefined, nowMs: number): boolean {
+  if (!rule || !rule.enabled) return false
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) return false
+  const startMin = parseTimeMinutes(rule.start)
+  const endMin = parseTimeMinutes(rule.end)
+  if (startMin === undefined || endMin === undefined || startMin === endMin) return false
+
+  const date = new Date(nowMs)
+  const currentMin = date.getHours() * 60 + date.getMinutes()
+  if (startMin < endMin) {
+    return currentMin >= startMin && currentMin < endMin
+  }
+  return currentMin >= startMin || currentMin < endMin
+}
+
+function clampSeconds(
+  value: number | undefined,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  const rounded = Math.round(value)
+  if (rounded < min) return min
+  if (rounded > max) return max
+  return rounded
+}
+
+function normalizeTemplate(value: string | undefined, maxLength: number): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed.length === 0) return undefined
+  if (trimmed.length <= maxLength) return trimmed
+  const sliced = trimmed.slice(0, maxLength).trimEnd()
+  return sliced.length > 0 ? sliced : undefined
+}
+
+function normalizeQuietHours(rule: QuietHoursRule | undefined): QuietHoursRule {
+  if (!rule) return DEFAULT_QUIET_HOURS
+  return {
+    enabled: typeof rule.enabled === 'boolean' ? rule.enabled : DEFAULT_QUIET_HOURS.enabled,
+    start: parseTimeMinutes(rule.start) !== undefined ? rule.start : DEFAULT_QUIET_HOURS.start,
+    end: parseTimeMinutes(rule.end) !== undefined ? rule.end : DEFAULT_QUIET_HOURS.end,
+    allowWaitEvents:
+      typeof rule.allowWaitEvents === 'boolean'
+        ? rule.allowWaitEvents
+        : DEFAULT_QUIET_HOURS.allowWaitEvents,
+  }
+}
+
+function normalizeCrossDeviceCompensation(
+  config: CrossDeviceCompensationConfig | undefined,
+): CrossDeviceCompensationConfig {
+  if (!config) return DEFAULT_CROSS_DEVICE_COMPENSATION
+  return {
+    enabled: typeof config.enabled === 'boolean' ? config.enabled : false,
+    delaySeconds: clampSeconds(
+      config.delaySeconds,
+      MIN_CROSS_DEVICE_DELAY_SECONDS,
+      MAX_CROSS_DEVICE_DELAY_SECONDS,
+      DEFAULT_CROSS_DEVICE_DELAY_SECONDS,
+    ),
+  }
+}
+
+function getOwnScopeOverride(
+  map: Readonly<Record<string, ScopeNotificationOverride>> | undefined,
+  key: string | undefined,
+): ScopeNotificationOverride | undefined {
+  if (!map || !key) return undefined
+  return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined
 }
 
 /** Clamp preview length into the supported [20, 500] range, falling back to 120 for non-finite values. */
@@ -294,35 +454,66 @@ export function normalizeSharedDefaults(
 }
 
 /**
- * Resolve effective notification policy from shared defaults + per-device overrides.
+ * Resolve effective notification policy using 4-layer inheritance:
+ *   sharedDefaults -> workspaceOverride -> sessionOverride -> deviceOverrides
  *
  * Rules:
- * 1. Effective base `when` = `deviceOverrides?.when ?? sharedDefaults.when`.
- * 2. Effective `eventMode` = `deviceOverrides?.events?.[kind] ?? sharedDefaults.events[kind]`.
+ * 1. Effective base `when` follows the 4-layer chain.
+ * 2. Effective `eventMode` follows the 4-layer chain per event kind.
  * 3. Effective trigger rule for `kind` = `eventMode === 'follow' ? effectiveWhen : eventMode`.
- * 4. `hideContent` forces `showWorkspaceName: false` and `showPreview: false`, while preserving
+ * 4. `hideContent` / `configReliable === false` acts as a monotonic privacy floor across all
+ *    layers and forces `showWorkspaceName: false` and `showPreview: false`, while preserving
  *    the numeric `previewLength` so re-enabling preview restores the saved length.
- * 5. When `configReliable === false`, conservative privacy forces `hideContent: true`.
+ * 5. `sessionMuted` is true only when `sessionOverride.mutedUntil > nowMs`.
  */
 export function resolveEffectiveNotificationPolicy(
   sharedDefaults: SharedNotificationDefaults,
   deviceOverrides?: DevicePreferenceOverrides,
-  options?: { readonly configReliable?: boolean },
+  options?: ResolvePolicyOptions,
 ): EffectiveNotificationPolicy {
-  const effectiveWhen: NotifyWhen = deviceOverrides?.when ?? sharedDefaults.when
+  const workspaceOverride = getOwnScopeOverride(
+    deviceOverrides?.workspaceOverrides,
+    options?.workspaceId,
+  )
+  const sessionOverride = getOwnScopeOverride(
+    deviceOverrides?.sessionOverrides,
+    options?.sessionId,
+  )
+
+  const effectiveWhen: NotifyWhen =
+    deviceOverrides?.when ??
+    sessionOverride?.when ??
+    workspaceOverride?.when ??
+    sharedDefaults.when
+
   const hideContent: boolean =
-    options?.configReliable === false
-      ? true
-      : (deviceOverrides?.hideContent ?? sharedDefaults.hideContent)
+    options?.configReliable === false ||
+    sharedDefaults.hideContent === true ||
+    workspaceOverride?.hideContent === true ||
+    sessionOverride?.hideContent === true ||
+    deviceOverrides?.hideContent === true
+
   const showWorkspaceName: boolean = hideContent
     ? false
-    : (deviceOverrides?.showWorkspaceName ?? sharedDefaults.showWorkspaceName)
+    : (deviceOverrides?.showWorkspaceName ??
+        sessionOverride?.showWorkspaceName ??
+        workspaceOverride?.showWorkspaceName ??
+        sharedDefaults.showWorkspaceName)
+
   const showPreview: boolean = hideContent
     ? false
-    : (deviceOverrides?.showPreview ?? sharedDefaults.showPreview)
+    : (deviceOverrides?.showPreview ??
+        sessionOverride?.showPreview ??
+        workspaceOverride?.showPreview ??
+        sharedDefaults.showPreview)
+
   const previewLength: number = clampPreviewLength(
-    deviceOverrides?.previewLength ?? sharedDefaults.previewLength,
+    deviceOverrides?.previewLength ??
+      sessionOverride?.previewLength ??
+      workspaceOverride?.previewLength ??
+      sharedDefaults.previewLength,
   )
+
   const clickBehavior: ClickBehavior =
     deviceOverrides?.clickBehavior ?? sharedDefaults.clickBehavior
 
@@ -344,10 +535,64 @@ export function resolveEffectiveNotificationPolicy(
   }
 
   for (const kind of NOTIFICATION_EVENT_KINDS) {
-    const mode: EventNotifyMode = deviceOverrides?.events?.[kind] ?? sharedDefaults.events[kind]
+    const mode: EventNotifyMode =
+      deviceOverrides?.events?.[kind] ??
+      sessionOverride?.events?.[kind] ??
+      workspaceOverride?.events?.[kind] ??
+      sharedDefaults.events[kind]
     eventsMutable[kind] = mode
     resolvedMutable[kind] = mode === 'follow' ? effectiveWhen : mode
   }
+
+  const quietHours = normalizeQuietHours(
+    deviceOverrides?.quietHours ?? sessionOverride?.quietHours ?? workspaceOverride?.quietHours,
+  )
+  const minDurationSeconds = clampSeconds(
+    deviceOverrides?.minDurationSeconds ??
+      sessionOverride?.minDurationSeconds ??
+      workspaceOverride?.minDurationSeconds,
+    0,
+    MAX_MIN_DURATION_SECONDS,
+    0,
+  )
+  const minIntervalSeconds = clampSeconds(
+    deviceOverrides?.minIntervalSeconds ??
+      sessionOverride?.minIntervalSeconds ??
+      workspaceOverride?.minIntervalSeconds,
+    0,
+    MAX_MIN_INTERVAL_SECONDS,
+    0,
+  )
+  const soundEnabled: boolean =
+    deviceOverrides?.soundEnabled ??
+    sessionOverride?.soundEnabled ??
+    workspaceOverride?.soundEnabled ??
+    false
+  const titleTemplate = normalizeTemplate(
+    deviceOverrides?.titleTemplate ??
+      sessionOverride?.titleTemplate ??
+      workspaceOverride?.titleTemplate,
+    MAX_TITLE_TEMPLATE_LENGTH,
+  )
+  const bodyTemplate = normalizeTemplate(
+    deviceOverrides?.bodyTemplate ??
+      sessionOverride?.bodyTemplate ??
+      workspaceOverride?.bodyTemplate,
+    MAX_BODY_TEMPLATE_LENGTH,
+  )
+  const crossDeviceCompensation = normalizeCrossDeviceCompensation(
+    deviceOverrides?.crossDeviceCompensation ??
+      sessionOverride?.crossDeviceCompensation ??
+      workspaceOverride?.crossDeviceCompensation,
+  )
+  const sessionMuted: boolean = Boolean(
+    sessionOverride?.mutedUntil !== undefined &&
+      typeof sessionOverride.mutedUntil === 'number' &&
+      Number.isFinite(sessionOverride.mutedUntil) &&
+      options?.nowMs !== undefined &&
+      Number.isFinite(options.nowMs) &&
+      sessionOverride.mutedUntil > options.nowMs,
+  )
 
   return {
     when: effectiveWhen,
@@ -358,6 +603,14 @@ export function resolveEffectiveNotificationPolicy(
     clickBehavior,
     events: eventsMutable,
     resolvedEventRules: resolvedMutable,
+    quietHours,
+    minDurationSeconds,
+    minIntervalSeconds,
+    soundEnabled,
+    ...(titleTemplate === undefined ? {} : { titleTemplate }),
+    ...(bodyTemplate === undefined ? {} : { bodyTemplate }),
+    crossDeviceCompensation,
+    sessionMuted,
   }
 }
 
@@ -410,8 +663,12 @@ export function evaluateNotificationPolicy(input: PolicyEvaluationInput): Policy
   }
 
   // 6. Resolve effective policy and event trigger rule (applying conservative privacy if unreliable).
+  const nowMs = input.nowMs ?? Date.now()
   const effective = resolveEffectiveNotificationPolicy(input.sharedDefaults, input.deviceOverrides, {
     configReliable: input.configReliable,
+    workspaceId: input.workspaceId,
+    sessionId: input.event.sessionId,
+    nowMs,
   })
   const triggerRule: NotifyWhen = isNotificationEventKind(input.event.kind)
     ? effective.resolvedEventRules[input.event.kind]
@@ -448,7 +705,52 @@ export function evaluateNotificationPolicy(input: PolicyEvaluationInput): Policy
     }
   }
 
-  // 8 & 9. Deliver with resolved privacy-enforced allowedFields and clickBehavior.
+  // 8. Phase 08 suppressions (session mute, quiet hours, min duration, min interval).
+  if (effective.sessionMuted) {
+    return {
+      deliver: false,
+      outcome: 'suppressed',
+      reasonCode: 'session-muted',
+    }
+  }
+
+  if (
+    isWithinQuietHours(effective.quietHours, nowMs) &&
+    !(effective.quietHours.allowWaitEvents && isWaitEventKind(input.event.kind))
+  ) {
+    return {
+      deliver: false,
+      outcome: 'suppressed',
+      reasonCode: 'quiet-hours',
+    }
+  }
+
+  if (
+    input.event.kind === 'completed' &&
+    effective.minDurationSeconds > 0 &&
+    (input.event.durationMs ?? 0) < effective.minDurationSeconds * 1000
+  ) {
+    return {
+      deliver: false,
+      outcome: 'suppressed',
+      reasonCode: 'min-duration',
+    }
+  }
+
+  if (
+    !isWaitEventKind(input.event.kind) &&
+    effective.minIntervalSeconds > 0 &&
+    input.lastSessionNotifiedAtMs !== undefined &&
+    nowMs - input.lastSessionNotifiedAtMs < effective.minIntervalSeconds * 1000
+  ) {
+    return {
+      deliver: false,
+      outcome: 'suppressed',
+      reasonCode: 'min-interval',
+    }
+  }
+
+  // 9. Deliver with resolved privacy-enforced allowedFields and clickBehavior.
   return {
     deliver: true,
     outcome: 'system-requested',
