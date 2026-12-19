@@ -1,6 +1,17 @@
 # dsh-notification
 
-DeepSeek Harness（DSH）独立会话通知插件。详细产品边界与兼容规范见 [docs/design.md](docs/design.md) 与 [AGENTS.md](AGENTS.md)，DSH 原生能力核对见 [docs/dsh-capabilities.md](docs/dsh-capabilities.md)。
+DeepSeek Harness（DSH）独立会话通知插件。详细产品边界与兼容规范见 [docs/design.md](docs/design.md) 与 [AGENTS.md](AGENTS.md)，DSH 原生能力核对见 [docs/dsh-capabilities.md](docs/dsh-capabilities.md)，版本验证记录见 [docs/compatibility.md](docs/compatibility.md)。
+
+## 已实现能力
+
+- **在线会话事件识别**：监听回答完成、执行失败、主动停止以及等待回答/批准/审阅请求，按会话访问权与轮次隔离，过滤子代理中间结果。
+- **回答预览与隐私控制**：本地清理 Markdown 并安全截断回答预览，支持隐藏内容、关闭预览及隐藏工作区名称，不在通知或诊断中暴露敏感字段。
+- **何时通知与设备偏好隔离**：宿主共享默认设置配合按来源、实例与身份隔离的此设备偏好，支持按事件类型配置与可理解的通知检查诊断。
+- **同设备多标签页去重**：汇总标签页前台会话状态并通过 Web Locks 互斥选举，避免同一设备的多个标签页重复弹出通知。
+- **点击通知唯一导航**：优先激活已打开目标会话的标签页，其次在可用 DSH 页面中通过原生 `openSession` 切换，防止循环开页。
+- **原生设置与窄作用域通知脚本**：集成到“设置 → 通用 → 通知”分组，并按需提供 `/dsh-notification/sw.js` 专用通知脚本（零 `fetch` 拦截、不接管根作用域）。
+
+> 当前验证范围：已完成自动化全量检查（15 个测试文件 / 195 项测试）及隔离 DSH `0.2.3-alpha.3` 宿主验证；桌面系统托盘弹窗视觉、Edge、真实 HTTPS 穿透、安卓 Chrome 真机及多版本 DSH 实机安装尚待后续实测，详情见 [docs/compatibility.md](docs/compatibility.md)。
 
 ## 常用命令
 

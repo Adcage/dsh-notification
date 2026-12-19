@@ -7,8 +7,9 @@
 | 字段 | 值 |
 | --- | --- |
 | 插件包名与版本 | `dsh-notification@0.1.0-alpha.2` |
-| 打包产物 | `dist/dsh-notification-0.1.0-alpha.2.tgz` |
-| SHA-256 | `1C379BAE2FFC3D03636809EEB77C66381D21AA9485FD93FB1E25052C041D7710` |
+| 打包产物 | `dist/online-20261220-001919/dsh-notification-0.1.0-alpha.2.tgz` |
+| SHA-256 | `B8A938CD20447206B366EB6DCD182A786F993FD0C8D69D76548260E5E186912D` |
+| 包内容检查（`tar -tf`） | 仅含发布文件：`lib/`、`cordis.patch.yml`、`package.json`、`README.md` |
 | 当前 `engines.dsh` 声明 | `0.2.3-alpha.3`（严格收敛到已实机验证的版本） |
 | 测试宿主环境 | Windows / PowerShell 7 / Node.js `v24.22.0` / pnpm `10.18.1` |
 
@@ -18,7 +19,8 @@
 
 | 插件版本 | DSH 确切版本 | 状态 | 已通过的能力（实测证据） | 已知限制 / 未覆盖项 | 验证日期 |
 | --- | --- | --- | --- | --- | --- |
-| `0.1.0-alpha.2` | `0.2.3-alpha.3` | **已验证**（桌面 Chrome 基线） | 隔离安装、配置组合（唯一行）、重启保留、`window.__DSH_BOOT__` 注入、客户端 bundle HTTP 200、未授权 `401` 拒绝、已授权 `context`/`test` 往返、非法载荷拒绝、卸载无残留与重装恢复；真实 Chrome E2E 通过（原生“通知”分组唯一可见行、加载零索权、拒权文案、开启开关、测试通知构造、双标签页零广播、刷新保留、动态撤权禁用、390px 窄屏无溢出、0 运行时错误）；18/18 单元测试通过 | 安卓手机端 HTTPS 实测（F09）经用户确认暂缓；OS 托盘弹窗与 Edge 可在后续业务通知阶段顺带核验 | 2026-12-19 |
+| `0.1.0-alpha.2` | `0.2.3-alpha.3` | **已验证**（T10 工程与隔离宿主基线） | 产物 `dist/online-20261220-001919/dsh-notification-0.1.0-alpha.2.tgz`（SHA-256 `B8A938CD20447206B366EB6DCD182A786F993FD0C8D69D76548260E5E186912D`）仅含发布文件；`pnpm check` 15 个测试文件 / 195 项测试全过（0 失败 0 警告）；隔离环境 `online-20261220-001919`（回环 `127.0.0.1`）实测通过：唯一组合行 `id: dsh-notification`、`window.__DSH_BOOT__` 注入 `.volatile()` `Config` 全部默认值、`/plugins/??dsh-notification/client.js&rev=463896e2fa4f` HTTP 200（228,065 字节）、专用 SW `/dsh-notification/sw.js` HTTP 200（含合法头、标识 `dsh-notification-sw-v1`、零 `fetch`、零 `clients.claim`）、未授权 `/dsh-notification/context` 401，以及已认证 `context`/`test`/`poll`（基线与 `waitMs=300`）/`event-detail`（缺失）/ `session-access`（不存在）往返与 `poll`/`test` 非法字段拒绝（`dsh-notification/invalid-request`） | A07/A08 真实 HTTPS 穿透与安卓 Chrome 真机未测；P03 Windows Chrome/Edge OS 托盘视觉弹窗与实际窗口聚焦待人工实看；P01 实机非 `owner` 访客账号受阻于本地单所有者环境；多版本 DSH 实机安装交接 Phase 06 | 2026-12-20 |
+| `0.1.0-alpha.2` | `0.2.3-alpha.3` | **已验证**（Phase 01 桌面 Chrome 基线） | 产物 `dist/dsh-notification-0.1.0-alpha.2.tgz`（SHA-256 `1C379BAE2FFC3D03636809EEB77C66381D21AA9485FD93FB1E25052C041D7710`）：隔离安装、配置组合（唯一行）、重启保留、`window.__DSH_BOOT__` 注入、客户端 bundle HTTP 200、未授权 `401` 拒绝、已授权 `context`/`test` 往返、非法载荷拒绝、卸载无残留与重装恢复；真实 Chrome E2E 通过（原生“通知”分组唯一可见行、加载零索权、拒权文案、开启开关、测试通知构造、双标签页零广播、刷新保留、动态撤权禁用、390px 窄屏无溢出、0 运行时错误）；18/18 单元测试通过 | 安卓手机端 HTTPS 实测（F09）经用户确认暂缓；OS 托盘弹窗与 Edge 留待后续业务阶段人工实看 | 2026-12-19 |
 | `0.1.0-alpha.2` | `0.2.0`（正式版） | **未验证** | — | npm 上不存在无后缀的 `0.2.0` 正式版，无法取得安装测试 | 2026-12-19 |
 | `0.1.0-alpha.2` | `0.2.0-rc.2` | **未验证**（源码核查显示缺少核心通信接口） | 仅源码核查：无 `settings.general.group.notifications.item`（客户端适配器可回退 `settings.general.item`），**无 `ctx.connection.rpc.handle`** | 尚未实机安装；因缺少原生受保护 RPC 通道，核心测试链路若要支持需另评估受保护路由适配 | 2026-12-19 |
 | `0.1.0-alpha.2` | `0.2.1-rc.5` | **未验证**（源码核查显示缺少核心通信接口） | 仅源码核查：无 `settings.general.group.notifications.item`，**无 `ctx.connection.rpc.handle`** | 尚未实机安装；核心受保护 RPC 缺失原因同 `0.2.0-rc.2` | 2026-12-19 |
