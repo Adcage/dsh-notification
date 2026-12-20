@@ -496,4 +496,63 @@ describe('T07: host notification service worker script and route', () => {
     expect(serialized).not.toContain('secret')
     expect(serialized).not.toContain('endpoint')
   })
+
+  it('on notificationclick focuses the chosen client BEFORE posting sw-click and opens a new window directly for always-new-tab', async () => {
+    const order: string[] = []
+    const tabA: MockWindowClient = {
+      url: 'https://dsh.example/',
+      focused: false,
+      visibilityState: 'visible',
+      focus: vi.fn().mockImplementation(async () => {
+        order.push('focus')
+      }),
+      postMessage: vi.fn().mockImplementation(() => {
+        order.push('postMessage')
+      }),
+    }
+
+    const env = runWorkerScript({
+      origin: 'https://dsh.example',
+      clients: [tabA],
+    })
+
+    await env.dispatch('notificationclick', {
+      notification: {
+        close: vi.fn(),
+        data: {
+          plugin: 'dsh-notification',
+          kind: 'completed',
+          sessionId: 'sess-focus-order',
+          clickId: 'click-order-1',
+          clickBehavior: 'reuse-session-tab',
+        },
+      },
+    })
+
+    expect(order).toEqual(['focus', 'postMessage'])
+    expect(env.openWindow).not.toHaveBeenCalled()
+
+    // When clickBehavior is always-new-tab, SW opens a new same-origin tab directly inside notificationclick.
+    const envAlwaysNew = runWorkerScript({
+      origin: 'https://dsh.example',
+      clients: [tabA],
+    })
+    await envAlwaysNew.dispatch('notificationclick', {
+      notification: {
+        close: vi.fn(),
+        data: {
+          plugin: 'dsh-notification',
+          kind: 'completed',
+          sessionId: 'sess-new-tab',
+          clickId: 'click-new-1',
+          clickBehavior: 'always-new-tab',
+        },
+      },
+    })
+
+    expect(envAlwaysNew.openWindow).toHaveBeenCalledTimes(1)
+    expect(envAlwaysNew.openWindow).toHaveBeenCalledWith(
+      'https://dsh.example/?dsh_notif_session=sess-new-tab&dsh_notif_click=click-new-1',
+    )
+  })
 })

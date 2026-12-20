@@ -96,6 +96,7 @@ export async function displayBrowserNotification(
         clickId,
         isTest: true,
       },
+      preferServiceWorkerIfReady: true,
       isStillAllowed,
       onClick: () => {
         try {

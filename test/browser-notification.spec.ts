@@ -4,6 +4,7 @@ import {
   NOTIFICATION_SW_SCOPE,
   displaySystemNotification,
   ensureOwnedNotificationWorker,
+  getRetainedNotificationCount,
   isOwnedServiceWorkerRegistration,
   unregisterOwnedNotificationWorker,
   type BrowserNotificationCtor,
@@ -502,5 +503,93 @@ describe('T07: displaySystemNotification', () => {
     expect(result).toEqual({ ok: true, method: 'service-worker' })
     expect(desktop.instances).toHaveLength(0)
     expect(owned.showNotification).toHaveBeenCalledTimes(1)
+  })
+
+  it('preferServiceWorkerIfReady uses owned active SW when ready, falls back to Notification when SW unavailable/foreign, and aborts if disallowed', async () => {
+    const owned = makeOwnedRegistration()
+    const desktop = makeDesktopNotificationCtor('granted')
+
+    const swRes = await displaySystemNotification(
+      {
+        title: '会话 A · 回答完成',
+        body: '已完成',
+        tag: 'dsh-notification:sw-ready',
+        preferServiceWorkerIfReady: true,
+        data: {
+          plugin: 'dsh-notification',
+          kind: 'completed',
+          clickId: 'c-sw-1',
+          sessionId: 'sess-a',
+          clickBehavior: 'reuse-session-tab',
+        },
+      },
+      {
+        Notification: desktop.Ctor,
+        location: { origin: ORIGIN },
+        navigator: { serviceWorker: { getRegistration: vi.fn().mockResolvedValue(owned) } },
+      },
+    )
+    expect(swRes).toEqual({ ok: true, method: 'service-worker' })
+    expect(desktop.instances).toHaveLength(0)
+    expect(owned.showNotification).toHaveBeenCalledWith('会话 A · 回答完成', {
+      body: '已完成',
+      tag: 'dsh-notification:sw-ready',
+      data: {
+        plugin: 'dsh-notification',
+        kind: 'completed',
+        clickId: 'c-sw-1',
+        sessionId: 'sess-a',
+        clickBehavior: 'reuse-session-tab',
+      },
+    })
+
+    // Foreign worker: never calls foreign showNotification, falls back cleanly to desktop Notification
+    const foreign = makeForeignRegistration()
+    const fallbackRes = await displaySystemNotification(
+      {
+        title: '回退桌面通知',
+        body: '内容',
+        tag: 'dsh-notification:fallback',
+        preferServiceWorkerIfReady: true,
+      },
+      {
+        Notification: desktop.Ctor,
+        location: { origin: ORIGIN },
+        navigator: { serviceWorker: { getRegistration: vi.fn().mockResolvedValue(foreign) } },
+      },
+    )
+    expect(fallbackRes).toEqual({ ok: true, method: 'notification' })
+    expect(foreign.showNotification).not.toHaveBeenCalled()
+    expect(desktop.instances).toHaveLength(1)
+
+    // Retained against GC until onclose/onclick fires
+    expect(getRetainedNotificationCount()).toBeGreaterThanOrEqual(1)
+    desktop.instances[0]?.instance.onclose?.()
+
+    // If isStillAllowed turns false during async getRegistration, must NOT fall through to Notification
+    let allowed = true
+    const blockedRes = await displaySystemNotification(
+      {
+        title: '不应展示',
+        body: '内容',
+        tag: 'dsh-notification:disallowed',
+        preferServiceWorkerIfReady: true,
+        isStillAllowed: () => allowed,
+      },
+      {
+        Notification: desktop.Ctor,
+        location: { origin: ORIGIN },
+        navigator: {
+          serviceWorker: {
+            getRegistration: vi.fn().mockImplementation(async () => {
+              allowed = false
+              return undefined
+            }),
+          },
+        },
+      },
+    )
+    expect(blockedRes).toEqual({ ok: false, reason: 'not-allowed' })
+    expect(desktop.instances).toHaveLength(1)
   })
 })

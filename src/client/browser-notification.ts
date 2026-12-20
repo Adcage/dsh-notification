@@ -13,6 +13,11 @@ export const NOTIFICATION_SW_PATH = '/dsh-notification/sw.js' as const
 export const NOTIFICATION_SW_SCOPE = '/dsh-notification/' as const
 export const NOTIFICATION_SW_CLICK_MESSAGE_TYPE = 'dsh-notification:sw-click' as const
 
+export type NotificationClickBehaviorHint =
+  | 'reuse-session-tab'
+  | 'reuse-recent-dsh-tab'
+  | 'always-new-tab'
+
 export interface NotificationClickPayload {
   readonly plugin: 'dsh-notification'
   readonly kind: string
@@ -21,6 +26,7 @@ export interface NotificationClickPayload {
   readonly sessionId?: string
   readonly scopeKey?: string
   readonly isTest?: boolean
+  readonly clickBehavior?: NotificationClickBehaviorHint
 }
 
 export interface ServiceWorkerLike {
@@ -42,6 +48,7 @@ export interface ServiceWorkerRegistrationLike {
     },
   ) => Promise<void>
   unregister?: () => Promise<boolean>
+  update?: () => Promise<unknown>
 }
 
 export interface ServiceWorkerContainerLike {
@@ -54,6 +61,8 @@ export interface ServiceWorkerContainerLike {
 
 export interface BrowserNotificationInstance {
   onclick: ((event?: unknown) => void) | null
+  onclose?: ((event?: unknown) => void) | null
+  onerror?: ((event?: unknown) => void) | null
   close(): void
 }
 
@@ -95,6 +104,7 @@ export interface DisplaySystemNotificationInput {
   readonly data?: NotificationClickPayload
   readonly onClick?: (payload?: NotificationClickPayload) => void
   readonly preferServiceWorker?: boolean
+  readonly preferServiceWorkerIfReady?: boolean
   readonly isStillAllowed?: () => boolean
 }
 
@@ -183,6 +193,36 @@ export function isEligibleServiceWorkerOrigin(origin: string | undefined): boole
  * Strip any unexpected or sensitive fields from a notification click payload
  * before passing it to the OS / Service Worker notification `data` slot.
  */
+const MAX_RETAINED_NOTIFICATIONS = 64
+const retainedNotifications = new Set<BrowserNotificationInstance>()
+
+function retainNotificationInstance(notice: BrowserNotificationInstance): void {
+  if (retainedNotifications.size >= MAX_RETAINED_NOTIFICATIONS) {
+    const oldest = retainedNotifications.values().next().value
+    if (oldest) {
+      retainedNotifications.delete(oldest)
+    }
+  }
+  retainedNotifications.add(notice)
+}
+
+function releaseNotificationInstance(notice: BrowserNotificationInstance): void {
+  retainedNotifications.delete(notice)
+}
+
+/** @internal Test helper returning the count of currently retained desktop Notification instances. */
+export function getRetainedNotificationCount(): number {
+  return retainedNotifications.size
+}
+
+function isValidClickBehaviorHint(value: unknown): value is NotificationClickBehaviorHint {
+  return (
+    value === 'reuse-session-tab' ||
+    value === 'reuse-recent-dsh-tab' ||
+    value === 'always-new-tab'
+  )
+}
+
 export function sanitizeNotificationClickPayload(
   payload: NotificationClickPayload | undefined,
 ): NotificationClickPayload | undefined {
@@ -212,6 +252,9 @@ export function sanitizeNotificationClickPayload(
       ? { scopeKey: payload.scopeKey }
       : {}),
     ...(typeof payload.isTest === 'boolean' ? { isTest: payload.isTest } : {}),
+    ...(isValidClickBehaviorHint(payload.clickBehavior)
+      ? { clickBehavior: payload.clickBehavior }
+      : {}),
   }
 }
 
@@ -305,6 +348,11 @@ export async function ensureOwnedNotificationWorker(
 
   if (existing) {
     if (isOwnedServiceWorkerRegistration(existing, normalizedOrigin)) {
+      if (typeof existing.update === 'function') {
+        void Promise.resolve(existing.update()).catch(() => {
+          // Best-effort SW script update check on upgrade; never block registration reuse.
+        })
+      }
       return { ok: true, registration: existing, status: 'existing' }
     }
     const existingScope = parseUrlSafe(existing.scope)
@@ -480,6 +528,17 @@ export async function displaySystemNotification(
     return displayViaOwnedServiceWorker(input, safeData, resolvedEnv, NotificationCtor)
   }
 
+  if (input.preferServiceWorkerIfReady) {
+    const swResult = await displayViaOwnedServiceWorker(input, safeData, resolvedEnv, NotificationCtor)
+    if (
+      swResult.ok ||
+      swResult.reason === 'not-allowed' ||
+      swResult.reason === 'permission-not-granted'
+    ) {
+      return swResult
+    }
+  }
+
   try {
     if (input.isStillAllowed?.() === false) {
       return { ok: false, reason: 'not-allowed' }
@@ -494,8 +553,18 @@ export async function displaySystemNotification(
       ...(safeData ? { data: safeData } : {}),
     })
 
+    // Keep desktop Notification instances strongly referenced until dismissed/clicked
+    // so V8 GC cannot drop the `onclick` handler while the toast is visible in OS Action Center.
+    retainNotificationInstance(notice)
+
     let handledClick = false
+    const release = () => {
+      releaseNotificationInstance(notice)
+    }
+    notice.onclose = release
+    notice.onerror = release
     notice.onclick = () => {
+      release()
       if (handledClick) return
       handledClick = true
       try {

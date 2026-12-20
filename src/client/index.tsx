@@ -87,6 +87,7 @@ import {
   NotificationClickRouter,
   handlePostReadyPendingSessionOpen,
   parsePendingSessionFromUrl,
+  selectClickTarget,
   type NotificationClickPayload as RouterClickPayload,
 } from './notification-click.ts'
 import {
@@ -1792,6 +1793,7 @@ export class DeviceNotificationController {
           eventId: event.eventId,
           sessionId: event.sessionId,
           scopeKey,
+          clickBehavior: effectiveForFormat.clickBehavior,
         }
 
         const shown = await displaySystemNotification(
@@ -1800,6 +1802,7 @@ export class DeviceNotificationController {
             body: formatted.body,
             tag: formatted.tag,
             data: clickPayload,
+            preferServiceWorkerIfReady: true,
             isStillAllowed: () => {
               if (this.disposed || signal?.aborted || this.snapshot.scopeKey !== scopeKey) {
                 return false
@@ -1808,6 +1811,7 @@ export class DeviceNotificationController {
             },
             onClick: (payload) => {
               if (payload) {
+                this.focusWindowSynchronouslyIfSelfTarget(payload)
                 void this.handleNotificationClick(payload)
               }
             },
@@ -1955,6 +1959,43 @@ export class DeviceNotificationController {
     }
   }
 
+  private focusWindowSynchronouslyIfSelfTarget(payload: BrowserNotificationClickPayload): void {
+    // Respect injected async focusWindow mocks used in tests that verify strict RPC ordering.
+    if (typeof this.options.focusWindow === 'function') return
+    if (this.disposed) return
+
+    const coordinator = this.tabCoordinator
+    let shouldFocusSelf = true
+    if (coordinator && !coordinator.disposed && payload.isTest !== true && payload.sessionId) {
+      const liveTabs = coordinator.getLiveTabs()
+      if (liveTabs.length > 1) {
+        const behavior = resolveEffectiveNotificationPolicy(
+          this.snapshot.sharedDefaults,
+          this.snapshot.deviceOverrides,
+          { configReliable: this.snapshot.configReliable },
+        ).clickBehavior
+        const selection = selectClickTarget({
+          behavior,
+          tabs: liveTabs,
+          targetSessionId: payload.sessionId,
+        })
+        shouldFocusSelf =
+          selection.strategy !== 'open-new-tab' && selection.tab.tabId === coordinator.tabId
+      }
+    }
+
+    if (!shouldFocusSelf) return
+
+    const focusFn = this.options.env?.window?.focus ?? globalThis.window?.focus
+    if (typeof focusFn !== 'function') return
+    try {
+      const targetWin = this.options.env?.window ?? globalThis.window
+      focusFn.call(targetWin)
+    } catch {
+      // Ignore browser focus refusal; async click router will surface manual fallback if needed.
+    }
+  }
+
   private async tryFocusSelfWindow(): Promise<boolean> {
     if (typeof this.options.focusWindow === 'function') {
       try {
@@ -1969,10 +2010,33 @@ export class DeviceNotificationController {
     if (!win || typeof win.focus !== 'function') return false
     try {
       win.focus()
-      if (doc && typeof doc.hasFocus === 'function') {
-        return doc.visibilityState === 'visible' && doc.hasFocus()
+      if (!doc) return true
+      const isFocusedNow = () =>
+        typeof doc.hasFocus === 'function'
+          ? doc.visibilityState === 'visible' && doc.hasFocus()
+          : doc.visibilityState === 'visible'
+
+      if (isFocusedNow()) return true
+
+      // OS window activation on Windows/macOS completes asynchronously after `window.focus()`.
+      // Wait briefly for the focus event before declaring focus refused.
+      if (typeof win.addEventListener === 'function' && typeof win.removeEventListener === 'function') {
+        await new Promise<void>((resolve) => {
+          let settled = false
+          const done = () => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            win.removeEventListener('focus', onFocus)
+            resolve()
+          }
+          const onFocus = () => done()
+          const timer = setTimeout(done, 60)
+          win.addEventListener('focus', onFocus, { once: true })
+        })
       }
-      return doc ? doc.visibilityState === 'visible' : true
+
+      return isFocusedNow()
     } catch {
       return false
     }

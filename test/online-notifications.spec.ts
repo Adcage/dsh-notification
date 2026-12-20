@@ -1761,4 +1761,100 @@ describe('T10 end-to-end online notifications pipeline', () => {
       tab.controller.toggle(false)
     }).not.toThrow()
   })
+
+  it('calls window.focus() synchronously inside Notification.onclick BEFORE async session-access RPC resolves (desktop fallback)', async () => {
+    const host = createHostHarness({
+      sessionMeta: {
+        'sess-a': { title: '会话 A', workspaceName: '客户端' },
+        'sess-b': { title: '会话 B', workspaceName: '客户端' },
+      },
+    })
+    const storage = createDeviceStorage()
+    const broadcastHub = new MockBroadcastHub()
+    const locks = new MockAsyncLockManager()
+    const rpcClient = host.createPeerClient(OWNER_PEER)
+
+    const order: string[] = []
+    let releaseAccessCheck: (() => void) | undefined
+    const wrappedRpc: RpcCaller = {
+      call: async (channel, endpoint, payload, signal) => {
+        if (endpoint === RPC_ENDPOINTS.SESSION_ACCESS) {
+          order.push('session-access-start')
+          await new Promise<void>((resolve) => {
+            releaseAccessCheck = resolve
+          })
+        }
+        return rpcClient.rpc.call(channel, endpoint, payload, signal)
+      },
+    }
+
+    const syncWindowFocus = vi.fn(() => {
+      order.push('sync-window-focus')
+    })
+
+    let createdNotice: { onclick: ((ev?: unknown) => void) | null } | undefined
+    class SyncFocusNotification implements BrowserNotificationInstance {
+      static permission: 'granted' = 'granted'
+      onclick: ((ev?: unknown) => void) | null = null
+      onclose: ((ev?: unknown) => void) | null = null
+      onerror: ((ev?: unknown) => void) | null = null
+      constructor() {
+        createdNotice = this
+      }
+      close(): void {}
+    }
+
+    const openedSessions: string[] = []
+    const sessions = createSessionsService('sess-a')
+    const controller = new DeviceNotificationController({
+      storage,
+      storageEventTarget: storage.createEventTargetForTab('sync-tab', storage),
+      origin: DEFAULT_ORIGIN,
+      env: {
+        Notification: SyncFocusNotification as unknown as BrowserNotificationCtor,
+        location: { origin: DEFAULT_ORIGIN, href: `${DEFAULT_ORIGIN}/` },
+        window: { focus: syncWindowFocus, location: { origin: DEFAULT_ORIGIN, href: `${DEFAULT_ORIGIN}/` } },
+      },
+      createTabCoordinator: (opts) =>
+        new TabCoordinator({
+          ...opts,
+          tabId: 'sync-tab',
+          storage,
+          createChannel: (name) => broadcastHub.createChannel(name),
+          locks,
+          lifecycleTarget: new MockLifecycleTarget(),
+        }),
+      presenceProbeMs: 10,
+      tabActionAckMs: 40,
+      pollWaitMs: 500,
+    })
+    controller.setSessionsService(sessions.service)
+    controller.setUiWorkspace({
+      openSession(target: string) {
+        openedSessions.push(target)
+        sessions.setActiveSession(target)
+        return true
+      },
+    })
+    controller.setRpc(wrappedRpc)
+    await waitUntil(() => controller.getSnapshot().scopeKey !== undefined && rpcClient.activeLongPolls() >= 1, {
+      label: 'sync focus tab ready',
+    })
+
+    // Emit completion for Session B while user is on Session A
+    emitCompletedTurn(host.tracker, 'sess-b', 1, { finalText: '同步聚焦测试完成。' })
+    await waitUntil(() => createdNotice !== undefined, { label: 'desktop notification created' })
+
+    // Trigger Notification.onclick synchronously — window.focus() MUST have fired BEFORE async RPC resolves!
+    createdNotice?.onclick?.({})
+    expect(syncWindowFocus).toHaveBeenCalledTimes(1)
+    expect(order[0]).toBe('sync-window-focus')
+
+    // Release the pending session-access RPC and verify navigation completes afterwards.
+    await waitUntil(() => releaseAccessCheck !== undefined, { label: 'session-access in flight' })
+    releaseAccessCheck?.()
+    await waitUntil(() => openedSessions.includes('sess-b'), { label: 'session-b opened after click' })
+
+    controller.dispose()
+  })
 })
