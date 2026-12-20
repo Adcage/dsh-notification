@@ -777,4 +777,71 @@ describe('SettingsRow UI and accessibility', () => {
     })
     container.remove()
   })
+
+  it('organizes standalone settings-page and main-page into 4 accessible sub-tabs', () => {
+    const view = renderRow({
+      variant: 'main-page',
+      enabled: true,
+      permission: 'granted',
+      scopeReady: true,
+      busy: false,
+      testing: false,
+      errorMessage: null,
+      statusMessage: null,
+      onToggle: vi.fn(),
+      onTest: vi.fn(),
+      t: (key) => zh[key],
+      pushSupported: true,
+      pushSubscribed: false,
+      pushDevices: [],
+      onToggleBackgroundPush: vi.fn(),
+      notificationHistory: [],
+      externalChannels: [],
+      showPwaRecommendation: true,
+      onDismissPwaRecommendation: vi.fn(),
+    })
+
+    const tabs = view.container.querySelectorAll('[role="tab"]')
+    expect(tabs.length).toBe(4)
+
+    // Default tab: general
+    expect(view.container.querySelector('[data-tab="general"]')?.getAttribute('aria-selected')).toBe('true')
+    expect(view.container.querySelector('[data-tabpanel="general"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-setting="device-enabled"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-setting="hide-content"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-event-kind="completed"]')).toBeNull()
+
+    // Switch to rules tab: event rules + quiet hours + sound visible directly without extra accordions
+    const rulesTab = view.container.querySelector('[data-tab="rules"]') as HTMLButtonElement | null
+    act(() => {
+      rulesTab?.click()
+    })
+    expect(rulesTab?.getAttribute('aria-selected')).toBe('true')
+    expect(view.container.querySelector('[data-tabpanel="rules"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-event-kind="completed"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-setting="quiet-hours-enabled"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-setting="sound-enabled"]')).not.toBeNull()
+
+    // Switch to devices tab: background push + cross-device + shared defaults + external channels
+    const devicesTab = view.container.querySelector('[data-tab="devices"]') as HTMLButtonElement | null
+    act(() => {
+      devicesTab?.click()
+    })
+    expect(devicesTab?.getAttribute('aria-selected')).toBe('true')
+    expect(view.container.querySelector('[data-section="background-push"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-scope="shared-defaults"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-section="external-channels"]')).not.toBeNull()
+
+    // Switch to activity tab: history + diagnostics + related plugins
+    const activityTab = view.container.querySelector('[data-tab="activity"]') as HTMLButtonElement | null
+    act(() => {
+      activityTab?.click()
+    })
+    expect(activityTab?.getAttribute('aria-selected')).toBe('true')
+    expect(view.container.querySelector('[data-section="history"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-scope="diagnostics"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-section="related-plugins"]')).not.toBeNull()
+
+    view.unmount()
+  })
 })

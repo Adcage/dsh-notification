@@ -74,6 +74,60 @@ const CSS = `
   overflow-wrap: anywhere;
 }
 
+.dsh-notif-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.25));
+  background: var(--dsw-alias-bg-layer-2, transparent);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dsh-notif-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, inherit);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  padding: 7px 12px;
+  min-height: 32px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  white-space: nowrap;
+}
+
+.dsh-notif-tab:hover {
+  color: var(--dsw-alias-label-primary, inherit);
+  background: var(--dsw-alias-bg-layer-1, rgba(128, 128, 128, 0.08));
+}
+
+.dsh-notif-tab[aria-selected="true"] {
+  color: var(--dsw-alias-label-primary, inherit);
+  background: var(--dsw-alias-bg-layer-1, rgba(128, 128, 128, 0.16));
+  border-color: var(--dsw-alias-border-l1, rgba(128, 128, 128, 0.35));
+  font-weight: 600;
+}
+
+.dsh-notif-tab:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary, currentColor);
+  outline-offset: 2px;
+}
+
+.dsh-notif-tabpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .dsh-notif-card {
   display: flex;
   flex-direction: column;
