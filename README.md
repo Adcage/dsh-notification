@@ -8,7 +8,7 @@ DeepSeek Harness（DSH）独立会话通知插件。详细产品边界与兼容�
 dsh plugin --profile <your-profile> add @adcage/dsh-notification
 ```
 
-或在 DSH 插件管理界面中安装 `@adcage/dsh-notification`（当前已实机验证 DSH `0.2.3-alpha.3`）。
+或在 DSH 插件管理界面中安装 `@adcage/dsh-notification`（当前已实机验证 DSH `0.2.3-alpha.3` 与 `0.3.0-rc.4`，自动排除实测不兼容的 `0.2.2-rc.5` 及更早版本）。
 
 ## 已实现能力
 
@@ -20,7 +20,7 @@ dsh plugin --profile <your-profile> add @adcage/dsh-notification
 - **后台 Web Push 与双通道去重**：零外部依赖实现 RFC 8292 VAPID ES256 JWT 与 RFC 8291 `aes128gcm` 加密推送，按身份隔离订阅与 404/410 自动清理，支持在线/后台双通道去重（`online-ack`）与设备管理；窄作用域 `/dsh-notification/sw.js` 保持零 `fetch` 拦截、零缓存、零 `clients.claim`。
 - **外部通知渠道与 PWA 插件共存**：支持默认关闭的宿主侧 HTTPS Webhook 及飞书/钉钉/企业微信/Telegram 预设（`role('secret')` 脱敏、SSRF 防护、HMAC-SHA256 签名与失败熔断），并与独立 PWA 插件零依赖安全共存。
 
-> 当前验证范围：已完成自动化全量检查（24 个测试文件 / **342/342 项测试**）、隔离 DSH `0.2.3-alpha.3` 宿主验证，以及真实 Google Chrome 159 与 Microsoft Edge 159 双浏览器 CDP 端到端实测（UI/SW/权限/390px 暗浅色各 12/12 通过 + 真实 DSH 会话轮次通知弹出与点击切回目标会话全过）；真实 HTTPS 穿透、安卓 Chrome 真机锁屏/强杀与多版本 DSH 实机安装记录详见 [docs/compatibility.md](docs/compatibility.md)。
+> 当前验证范围：已完成自动化全量检查（24 个测试文件 / **342/342 项测试**）、V01 多版本同包实装实测（DSH `0.2.3-alpha.3` 与 `0.3.0-rc.4` 双版本全部通过，DSH `0.2.2-rc.5` 实测确认宿主上游 `dsh-client-connection` 缺陷并由 `engines.dsh` 严格拦截），以及真实 Google Chrome 159 与 Microsoft Edge 159 双浏览器 CDP 端到端实测（UI/SW/权限/390px 暗浅色各 12/12 通过 + 真实 DSH 会话轮次通知弹出与点击切回目标会话全过）；真实 HTTPS 穿透与安卓 Chrome 真机锁屏/强杀待真机补充，详情见 [docs/compatibility.md](docs/compatibility.md)。
 
 ## 常用命令
 
