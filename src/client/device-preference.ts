@@ -127,6 +127,7 @@ const OVERRIDE_KEYS: ReadonlySet<string> = new Set([
   'minDurationSeconds',
   'minIntervalSeconds',
   'soundEnabled',
+  'highlightUnreadSessions',
   'titleTemplate',
   'bodyTemplate',
   'workspaceOverrides',
@@ -270,6 +271,7 @@ function parseDeviceOverrides(
     minDurationSeconds?: number
     minIntervalSeconds?: number
     soundEnabled?: boolean
+    highlightUnreadSessions?: boolean
     titleTemplate?: string
     bodyTemplate?: string
     workspaceOverrides?: Readonly<Record<string, ScopeNotificationOverride>>
@@ -352,6 +354,12 @@ function parseDeviceOverrides(
       return { ok: false, reason: 'invalid overrides.soundEnabled' }
     }
     normalized.soundEnabled = raw.soundEnabled
+  }
+  if (raw.highlightUnreadSessions !== undefined) {
+    if (typeof raw.highlightUnreadSessions !== 'boolean') {
+      return { ok: false, reason: 'invalid overrides.highlightUnreadSessions' }
+    }
+    normalized.highlightUnreadSessions = raw.highlightUnreadSessions
   }
   if (raw.titleTemplate !== undefined) {
     if (typeof raw.titleTemplate !== 'string' || raw.titleTemplate.length > 160) {

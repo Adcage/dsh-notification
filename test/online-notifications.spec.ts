@@ -1857,4 +1857,69 @@ describe('T10 end-to-end online notifications pipeline', () => {
 
     controller.dispose()
   })
+
+  it('sends suppressed ONLINE_ACK when event becomes disallowed inside exclusive lock and enforces minIntervalSeconds across tabs', async () => {
+    const host = createHostHarness({
+      sessionMeta: {
+        'sess-a': { title: '会话 A', workspaceName: '客户端' },
+        'sess-b': { title: '会话 B', workspaceName: '客户端' },
+      },
+    })
+    let clock = 2_000_000
+    const device = createSimulatedDevice(host, {
+      now: () => clock,
+    })
+    activeCleanups.push(() => {
+      device.disposeAll()
+      host.tracker.dispose()
+    })
+
+    const tab1 = device.createTab({
+      tabId: 'tab-1',
+      peer: OWNER_PEER,
+      activeSessionId: 'sess-a',
+      visible: true,
+      focused: true,
+    })
+    const tab2 = device.createTab({
+      tabId: 'tab-2',
+      peer: OWNER_PEER,
+      activeSessionId: 'sess-a',
+      visible: false,
+      focused: false,
+    })
+
+    await tab1.connect()
+    await tab2.connect()
+    tab1.controller.toggle(true)
+    await waitUntil(() => tab1.controller.getSnapshot().enabled && tab2.controller.getSnapshot().enabled, {
+      label: 'both tabs enabled',
+    })
+
+    // Configure minIntervalSeconds = 30 via updateDeviceOverride (verifies mergeDeviceOverrides preserves Phase 08 fields)
+    expect(tab1.controller.updateDeviceOverride({ minIntervalSeconds: 30 })).toBe(true)
+    await waitUntil(
+      () =>
+        tab1.controller.getSnapshot().deviceOverrides.minIntervalSeconds === 30 &&
+        tab2.controller.getSnapshot().deviceOverrides.minIntervalSeconds === 30,
+      { label: 'minIntervalSeconds synced to both tabs' },
+    )
+
+    // Turn 1 on sess-b notifies once (delivered by one tab)
+    emitCompletedTurn(host.tracker, 'sess-b', 1, { finalText: '第一轮完成。' })
+    await waitUntil(() => device.displayedNotifications.length === 1, { label: 'first turn notified' })
+
+    // Advance 5 seconds (< 30s minIntervalSeconds): Turn 2 on sess-b MUST be suppressed across ALL tabs
+    clock += 5_000
+    emitCompletedTurn(host.tracker, 'sess-b', 2, { finalText: '五秒内第二轮完成。' })
+    await flushAsyncWork()
+    await new Promise((resolve) => setTimeout(resolve, 60))
+
+    expect(device.displayedNotifications).toHaveLength(1)
+    const ackCalls = [
+      ...tab1.rpcClient.calls,
+      ...tab2.rpcClient.calls,
+    ].filter((c) => c.endpoint === RPC_ENDPOINTS.ONLINE_ACK)
+    expect(ackCalls.some((c) => (c.payload as { outcome?: string })?.outcome === 'suppressed')).toBe(true)
+  })
 })

@@ -114,6 +114,10 @@ import {
   mountSettingsSectionSlot,
   type SettingsSlotService,
 } from './slot-adapter.ts'
+import {
+  mountSidebarUnreadHighlight,
+  readNativeSessionStatusStore,
+} from './sidebar-unread-highlight.ts'
 import { injectStyles } from './styles.ts'
 import {
   TabCoordinator,
@@ -244,6 +248,7 @@ export interface UiSessionServiceLike {
     getSnapshot(): ReadonlyMap<string, PendingInteractionLike> | undefined
     subscribe(listener: () => void): () => void
   }
+  readonly sessionStatus?: unknown
 }
 
 export interface ClientContextLike {
@@ -251,6 +256,9 @@ export interface ClientContextLike {
   inject?: (services: readonly string[], callback: (scope: ClientContextLike) => void) => void
   on?: (event: string, listener: () => void) => () => void
   get?: (name: string) => unknown
+  reflect?: {
+    get?(name: string, strict?: boolean): unknown
+  }
   slots: SettingsSlotService
   locale: LocaleService
   connection?: ConnectionServiceLike
@@ -493,6 +501,16 @@ function mergeDeviceOverrides(
     hideContent?: boolean
     clickBehavior?: DevicePreferenceOverrides['clickBehavior']
     events?: Partial<Record<NotificationEventKind, EventNotifyMode>>
+    quietHours?: DevicePreferenceOverrides['quietHours']
+    minDurationSeconds?: number
+    minIntervalSeconds?: number
+    soundEnabled?: boolean
+    highlightUnreadSessions?: boolean
+    titleTemplate?: string
+    bodyTemplate?: string
+    workspaceOverrides?: DevicePreferenceOverrides['workspaceOverrides']
+    sessionOverrides?: DevicePreferenceOverrides['sessionOverrides']
+    crossDeviceCompensation?: DevicePreferenceOverrides['crossDeviceCompensation']
   } = { ...current }
 
   if (patch.when !== undefined) next.when = patch.when
@@ -503,6 +521,32 @@ function mergeDeviceOverrides(
   }
   if (patch.hideContent !== undefined) next.hideContent = patch.hideContent
   if (patch.clickBehavior !== undefined) next.clickBehavior = patch.clickBehavior
+  if (patch.quietHours !== undefined) next.quietHours = patch.quietHours
+  if (patch.minDurationSeconds !== undefined) next.minDurationSeconds = patch.minDurationSeconds
+  if (patch.minIntervalSeconds !== undefined) next.minIntervalSeconds = patch.minIntervalSeconds
+  if (patch.soundEnabled !== undefined) next.soundEnabled = patch.soundEnabled
+  if (patch.highlightUnreadSessions !== undefined) {
+    next.highlightUnreadSessions = patch.highlightUnreadSessions
+  }
+  if (patch.titleTemplate !== undefined) {
+    if (patch.titleTemplate.trim().length > 0) {
+      next.titleTemplate = patch.titleTemplate
+    } else {
+      delete next.titleTemplate
+    }
+  }
+  if (patch.bodyTemplate !== undefined) {
+    if (patch.bodyTemplate.trim().length > 0) {
+      next.bodyTemplate = patch.bodyTemplate
+    } else {
+      delete next.bodyTemplate
+    }
+  }
+  if (patch.workspaceOverrides !== undefined) next.workspaceOverrides = patch.workspaceOverrides
+  if (patch.sessionOverrides !== undefined) next.sessionOverrides = patch.sessionOverrides
+  if (patch.crossDeviceCompensation !== undefined) {
+    next.crossDeviceCompensation = patch.crossDeviceCompensation
+  }
 
   if (patch.events !== undefined) {
     const mergedEvents: Partial<Record<NotificationEventKind, EventNotifyMode>> = {
@@ -1585,6 +1629,19 @@ export class DeviceNotificationController {
     }
   }
 
+  private getLastSessionNotifiedAt(sessionId: string): number | undefined {
+    const local = this.lastNotifiedAtBySession.get(sessionId)
+    const shared = this.tabCoordinator?.getLastSessionNotifiedAt(sessionId)
+    if (local === undefined) return shared
+    if (shared === undefined) return local
+    return Math.max(local, shared)
+  }
+
+  private recordSessionNotifiedAt(sessionId: string, timestamp: number): void {
+    this.lastNotifiedAtBySession.set(sessionId, timestamp)
+    this.tabCoordinator?.recordSessionNotifiedAt(sessionId, timestamp)
+  }
+
   private async handleIncomingOnlineEvent(
     event: MinimalOnlineEvent,
     context: {
@@ -1615,7 +1672,7 @@ export class DeviceNotificationController {
       if (this.disposed || signal?.aborted || this.snapshot.scopeKey !== scopeKey) return
     }
     const evalNowMs = this.now()
-    const lastSessionNotifiedAtMs = this.lastNotifiedAtBySession.get(event.sessionId)
+    const lastSessionNotifiedAtMs = this.getLastSessionNotifiedAt(event.sessionId)
     const decision = evaluateNotificationPolicy({
       event,
       deviceEnabled: this.snapshot.enabled,
@@ -1650,7 +1707,7 @@ export class DeviceNotificationController {
       const freshForeground = coordinator.disposed
         ? 'unknown'
         : coordinator.getAggregatedForegroundState(event.sessionId)
-      const freshLastNotified = this.lastNotifiedAtBySession.get(event.sessionId)
+      const freshLastNotified = this.getLastSessionNotifiedAt(event.sessionId)
       return evaluateNotificationPolicy({
         event,
         deviceEnabled: this.snapshot.enabled,
@@ -1680,6 +1737,10 @@ export class DeviceNotificationController {
 
         const freshDecision = evaluateFresh()
         if (!freshDecision.deliver) {
+          this.sendOnlineAck(
+            event.eventId,
+            freshDecision.outcome === 'expired' ? 'expired' : 'suppressed',
+          )
           this.appendDiagnostic({
             time: this.now(),
             kind: event.kind,
@@ -1821,7 +1882,7 @@ export class DeviceNotificationController {
 
         if (shown.ok) {
           const shownTime = this.now()
-          this.lastNotifiedAtBySession.set(event.sessionId, shownTime)
+          this.recordSessionNotifiedAt(event.sessionId, shownTime)
           this.sendOnlineAck(event.eventId, 'system-requested')
           if (effectiveForFormat.soundEnabled) {
             void playNotificationChime()
@@ -1855,6 +1916,12 @@ export class DeviceNotificationController {
 
         if (shown.reason === 'not-allowed') {
           const latestDecision = evaluateFresh()
+          if (!latestDecision.deliver) {
+            this.sendOnlineAck(
+              event.eventId,
+              latestDecision.outcome === 'expired' ? 'expired' : 'suppressed',
+            )
+          }
           this.appendDiagnostic({
             time: this.now(),
             kind: event.kind,
@@ -1866,6 +1933,7 @@ export class DeviceNotificationController {
 
         if (shown.reason === 'permission-not-granted' || shown.reason === 'unsupported') {
           this.refreshPermission()
+          this.sendOnlineAck(event.eventId, 'suppressed')
           this.appendDiagnostic({
             time: this.now(),
             kind: event.kind,
@@ -2948,6 +3016,17 @@ export function apply(ctx: ClientContextLike): void {
           locale: NS,
         }),
       `${PLUGIN_ID}: main panel`,
+    )
+
+    ctx.effect(
+      () =>
+        mountSidebarUnreadHighlight(ctx.slots, {
+          isEnabled: () => controller.getSnapshot().deviceOverrides.highlightUnreadSessions !== false,
+          subscribeEnabled: controller.subscribe,
+          getSessionStatusStore: () =>
+            readNativeSessionStatusStore(ctx, getOptionalService<UiSessionServiceLike>(ctx, 'uiSession')),
+        }),
+      `${PLUGIN_ID}: sidebar unread highlight`,
     )
   } catch (error) {
     console.warn(`[${PLUGIN_ID}] client mount failed`, error)

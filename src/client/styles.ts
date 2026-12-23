@@ -627,6 +627,46 @@ const CSS = `
     min-height: 36px;
   }
 }
+
+.dsh-notif-row-marker {
+  display: none;
+  pointer-events: none;
+}
+
+[data-row-key^="session:"][role="treeitem"]:not([aria-selected="true"]):has([data-dsh-notif-unread="completed"]) {
+  background-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 11%, transparent);
+  box-shadow: inset 3px 0 0 var(--dsw-alias-state-success-primary, #10b981);
+  color: var(--dsw-alias-label-primary, inherit);
+  font-weight: 500;
+}
+
+[data-row-key^="session:"][role="treeitem"]:not([aria-selected="true"]):has([data-dsh-notif-unread="waiting"]) {
+  background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 13%, transparent);
+  box-shadow: inset 3px 0 0 var(--dsw-alias-state-warn-primary, #f59e0b);
+  color: var(--dsw-alias-label-primary, inherit);
+  font-weight: 500;
+}
+
+[data-row-key^="session:"][role="treeitem"]:not([aria-selected="true"]):has([data-dsh-notif-unread="failed"]) {
+  background-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #ef4444) 12%, transparent);
+  box-shadow: inset 3px 0 0 var(--dsw-alias-state-error-primary, #ef4444);
+  color: var(--dsw-alias-label-primary, inherit);
+  font-weight: 500;
+}
+
+@media (hover: hover) {
+  [data-row-key^="session:"][role="treeitem"]:not([aria-selected="true"]):has([data-dsh-notif-unread="completed"]):hover {
+    background-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #10b981) 17%, var(--dsw-alias-interactive-bg-hover, transparent));
+  }
+
+  [data-row-key^="session:"][role="treeitem"]:not([aria-selected="true"]):has([data-dsh-notif-unread="waiting"]):hover {
+    background-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 19%, var(--dsw-alias-interactive-bg-hover, transparent));
+  }
+
+  [data-row-key^="session:"][role="treeitem"]:not([aria-selected="true"]):has([data-dsh-notif-unread="failed"]):hover {
+    background-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #ef4444) 18%, var(--dsw-alias-interactive-bg-hover, transparent));
+  }
+}
 `
 
 export function injectStyles(): void {

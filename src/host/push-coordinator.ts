@@ -92,7 +92,7 @@ interface AckRecord {
   readonly expiresAt: number
 }
 
-const DEFAULT_ONLINE_ACK_WINDOW_MS = 1500
+const DEFAULT_ONLINE_ACK_WINDOW_MS = 4000
 const DEFAULT_ACK_TTL_MS = 600_000
 const MAX_TRACKED_ENTRIES = 5000
 

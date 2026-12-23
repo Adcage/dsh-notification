@@ -137,7 +137,7 @@
 | `dsh-agent-loop/src/agent.ts` | `assistant/message` 包含轮次、步骤和内容；同一轮可多次调用工具 | 不能每写入一条助手消息就通知 |
 | `dsh-session/src/types.ts` | `turn/end` 的结束原因区分 `completed`、`error`、`aborted` 等 | 只有明确完成才按回答完成处理 |
 | `dsh-client-ui-session-status/src/index.ts` 及包说明 | 宿主通过 `session/event` 观察轮次结束；多个客户端共享已读记录，手动标记也会改变状态 | 不用未读标记触发通知，也不为通知写入已读状态 |
-| `dsh-client-ui-session-status`、`dsh-client-ui-workspace` | 客户端可读 `pendingInteraction`；`ctx.uiWorkspace.openSession(target)` 能切换主会话 | 区分等待回答、批准、审阅；调用原生导航，不模拟点击 |
+| `dsh-client-ui-session-status`、`dsh-client-ui-workspace` | 客户端可读 `pendingInteraction`；`ctx.uiWorkspace.openSession(target)` 能切换主会话；侧栏会话行公开 `sidebar.session.row.trailing` 槽位并注入原生 `useSessionStatus` | 区分等待回答、批准、审阅；调用原生导航，不模拟点击；通过官方尾槽位与原生 `sessionStatus` 实现“侧栏高亮未读会话”（仅读原生状态、默认开启、可在此设备关闭，查看后随原生状态自动恢复） |
 
 ### 5.2 建议实现
 

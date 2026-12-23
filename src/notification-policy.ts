@@ -115,6 +115,7 @@ export interface DevicePreferenceOverrides {
   readonly minDurationSeconds?: number
   readonly minIntervalSeconds?: number
   readonly soundEnabled?: boolean
+  readonly highlightUnreadSessions?: boolean
   readonly titleTemplate?: string
   readonly bodyTemplate?: string
   readonly workspaceOverrides?: Readonly<Record<string, ScopeNotificationOverride>>
@@ -156,6 +157,7 @@ export interface EffectiveNotificationPolicy {
   readonly minDurationSeconds: number
   readonly minIntervalSeconds: number
   readonly soundEnabled: boolean
+  readonly highlightUnreadSessions: boolean
   readonly titleTemplate?: string
   readonly bodyTemplate?: string
   readonly crossDeviceCompensation: CrossDeviceCompensationConfig
@@ -568,6 +570,8 @@ export function resolveEffectiveNotificationPolicy(
     sessionOverride?.soundEnabled ??
     workspaceOverride?.soundEnabled ??
     false
+  const highlightUnreadSessions: boolean =
+    deviceOverrides?.highlightUnreadSessions ?? true
   const titleTemplate = normalizeTemplate(
     deviceOverrides?.titleTemplate ??
       sessionOverride?.titleTemplate ??
@@ -607,6 +611,7 @@ export function resolveEffectiveNotificationPolicy(
     minDurationSeconds,
     minIntervalSeconds,
     soundEnabled,
+    highlightUnreadSessions,
     ...(titleTemplate === undefined ? {} : { titleTemplate }),
     ...(bodyTemplate === undefined ? {} : { bodyTemplate }),
     crossDeviceCompensation,

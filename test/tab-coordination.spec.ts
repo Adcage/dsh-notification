@@ -1155,4 +1155,90 @@ describe('TabCoordinator multi-tab presence, deduplication, isolation, and signa
     expect(tab2.disposed).toBe(true)
     expect(lifecycle.listenerCount('beforeunload')).toBe(0)
   })
+
+  it('prevents concurrent duplicate delivery in degraded mode even when BroadcastChannel peers are missed', async () => {
+    const storage = createMemoryStorage()
+    const now = 50_000
+    const tab1 = new TabCoordinator({
+      origin: 'http://192.168.1.20:3080',
+      scopeKey: 'scope-lan-http',
+      tabId: 'tab-a',
+      storage,
+      locks: null,
+      channel: null,
+      lifecycleTarget: null,
+      now: () => now,
+    })
+    const tab2 = new TabCoordinator({
+      origin: 'http://192.168.1.20:3080',
+      scopeKey: 'scope-lan-http',
+      tabId: 'tab-b',
+      storage,
+      locks: null,
+      channel: null,
+      lifecycleTarget: null,
+      now: () => now,
+    })
+
+    const eventId = makeTurnEvent('session-lan', 1).eventId
+    const deliverCount = vi.fn(async () => {
+      await Promise.resolve()
+      return 'delivered' as const
+    })
+
+    const [res1, res2] = await Promise.all([
+      tab1.runExclusiveEventDelivery({
+        eventId,
+        isStillAllowed: () => true,
+        deliver: deliverCount,
+      }),
+      tab2.runExclusiveEventDelivery({
+        eventId,
+        isStillAllowed: () => true,
+        deliver: deliverCount,
+      }),
+    ])
+
+    expect(deliverCount).toHaveBeenCalledTimes(1)
+    expect([res1.status, res2.status].sort()).toEqual(['delivered', 'duplicate'])
+
+    tab1.dispose()
+    tab2.dispose()
+  })
+
+  it('shares per-session last-notified timestamps across tabs via scoped localStorage', () => {
+    const storage = createMemoryStorage()
+    let clock = 100_000
+    const tab1 = new TabCoordinator({
+      origin: 'https://dsh.example',
+      scopeKey: 'scope-cooldown',
+      tabId: 'tab-1',
+      storage,
+      locks: null,
+      channel: null,
+      lifecycleTarget: null,
+      now: () => clock,
+    })
+    const tab2 = new TabCoordinator({
+      origin: 'https://dsh.example',
+      scopeKey: 'scope-cooldown',
+      tabId: 'tab-2',
+      storage,
+      locks: null,
+      channel: null,
+      lifecycleTarget: null,
+      now: () => clock,
+    })
+
+    expect(tab2.getLastSessionNotifiedAt('sess-cool')).toBeUndefined()
+    tab1.recordSessionNotifiedAt('sess-cool', clock)
+    expect(tab2.getLastSessionNotifiedAt('sess-cool')).toBe(100_000)
+
+    clock += 10_000
+    tab2.recordSessionNotifiedAt('sess-cool', clock)
+    expect(tab1.getLastSessionNotifiedAt('sess-cool')).toBe(110_000)
+
+    tab1.dispose()
+    tab2.dispose()
+  })
 })

@@ -249,6 +249,13 @@ export class PushSubscriptionStore {
     }
 
     const existing = devices.get(deviceId)
+    // Remove stale sibling deviceId entries sharing the exact same push endpoint
+    // under this principal so a browser regenerating its deviceId never gets duplicate pushes.
+    for (const [otherDeviceId, otherRecord] of devices.entries()) {
+      if (otherDeviceId !== deviceId && otherRecord.endpoint === endpoint) {
+        devices.delete(otherDeviceId)
+      }
+    }
     const record: StoredPushSubscription = {
       principalKey: validPrincipal,
       deviceId,

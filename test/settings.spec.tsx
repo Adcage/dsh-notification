@@ -808,6 +808,7 @@ describe('SettingsRow UI and accessibility', () => {
     expect(view.container.querySelector('[data-tab="general"]')?.getAttribute('aria-selected')).toBe('true')
     expect(view.container.querySelector('[data-tabpanel="general"]')).not.toBeNull()
     expect(view.container.querySelector('[data-setting="device-enabled"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-setting="sidebar-highlight"]')?.getAttribute('aria-checked')).toBe('true')
     expect(view.container.querySelector('[data-setting="hide-content"]')).not.toBeNull()
     expect(view.container.querySelector('[data-event-kind="completed"]')).toBeNull()
 

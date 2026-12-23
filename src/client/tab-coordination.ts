@@ -160,6 +160,9 @@ export interface TabCoordinatorOptions {
 const DEFAULT_STALE_MS = 15_000
 const DEFAULT_DEDUP_TTL_MS = 10 * 60_000
 const DEFAULT_DEDUP_MAX_ENTRIES = 200
+const DEFAULT_COOLDOWN_TTL_MS = 60 * 60_000
+const DEFAULT_COOLDOWN_MAX_ENTRIES = 200
+const DEGRADED_CLAIM_TTL_MS = 15_000
 const DEFAULT_PROBE_TIMEOUT_MS = 40
 const SETTINGS_MODAL_SELECTOR = '[data-shortcut-modal="settings"]'
 
@@ -171,6 +174,16 @@ const SAFE_REASON_PATTERN = /^[A-Za-z0-9:._-]{1,64}$/
 interface DedupLedgerRecord {
   readonly version: 1
   readonly entries: Record<string, number>
+}
+
+interface DegradedClaimEntry {
+  readonly owner: string
+  readonly expiresAt: number
+}
+
+interface DegradedClaimRecord {
+  readonly version: 1
+  readonly claims: Record<string, DegradedClaimEntry>
 }
 
 interface GlobalTabCoordinationHost {
@@ -672,6 +685,8 @@ export class TabCoordinator {
   readonly scopeHash: string
   readonly channelName: string
   readonly dedupStorageKey: string
+  readonly degradedClaimStorageKey: string
+  readonly cooldownStorageKey: string
   readonly capability: TabCoordinatorCapability
   readonly mutexSupported: boolean
 
@@ -687,6 +702,7 @@ export class TabCoordinator {
   private localPresence: TabPresenceRecord
   private readonly peers = new Map<string, TabPresenceRecord>()
   private readonly localDelivered = new Map<string, number>()
+  private readonly localSessionCooldowns = new Map<string, number>()
   private readonly inFlightEvents = new Map<string, Promise<void>>()
   private readonly actionListeners = new Set<(signal: TabActionSignal) => void>()
   private readonly pendingProbeCancels = new Set<() => void>()
@@ -754,6 +770,8 @@ export class TabCoordinator {
     this.scopeHash = computeCoordinationScopeHash(options.origin, options.scopeKey)
     this.channelName = `dsh-notification:tabs:${this.scopeHash}`
     this.dedupStorageKey = `dsh-notification.dedup.v1.${this.scopeHash}`
+    this.degradedClaimStorageKey = `dsh-notification.dedup-claim.v1.${this.scopeHash}`
+    this.cooldownStorageKey = `dsh-notification.cooldown.v1.${this.scopeHash}`
     this.now = options.now ?? (() => Date.now())
     this.staleMs =
       options.staleMs !== undefined && Number.isFinite(options.staleMs) && options.staleMs >= 0
@@ -1133,13 +1151,53 @@ export class TabCoordinator {
       return { status: 'duplicate', degradedMutex: true, reason: 'not-leader' }
     }
 
-    const outcome = await input.deliver()
-    if (outcome !== 'delivered') {
-      return { status: 'skipped', degradedMutex: true, reason: 'delivery-skipped' }
+    if (!this.tryAcquireDegradedClaim(eventId, currentNow)) {
+      return { status: 'duplicate', degradedMutex: true, reason: 'already-delivered' }
     }
 
-    this.recordDeliveredEvent(eventId, this.now())
-    return { status: 'delivered', degradedMutex: true }
+    try {
+      // Re-check ledger right after acquiring claim in case a peer just finished writing.
+      if (this.readDedupLedger(this.now()).has(eventId)) {
+        return { status: 'duplicate', degradedMutex: true, reason: 'already-delivered' }
+      }
+
+      const outcome = await input.deliver()
+      if (outcome !== 'delivered') {
+        return { status: 'skipped', degradedMutex: true, reason: 'delivery-skipped' }
+      }
+
+      this.recordDeliveredEvent(eventId, this.now())
+      return { status: 'delivered', degradedMutex: true }
+    } finally {
+      this.releaseDegradedClaim(eventId)
+    }
+  }
+
+  getLastSessionNotifiedAt(sessionId: string): number | undefined {
+    const safeSessionId = normalizeSafeId(sessionId)
+    if (!safeSessionId) return undefined
+    const map = this.readSessionCooldownMap(this.now())
+    return map.get(safeSessionId)
+  }
+
+  recordSessionNotifiedAt(sessionId: string, timestamp = this.now()): void {
+    const safeSessionId = normalizeSafeId(sessionId)
+    if (!safeSessionId || !isFiniteNonNegativeNumber(timestamp)) return
+    const now = this.now()
+    const existingLocal = this.localSessionCooldowns.get(safeSessionId)
+    if (existingLocal === undefined || timestamp > existingLocal) {
+      this.localSessionCooldowns.set(safeSessionId, timestamp)
+    }
+    this.pruneSessionCooldownMap(this.localSessionCooldowns, now)
+
+    if (!this.storage) return
+    const combined = this.readSessionCooldownMap(now)
+    const existing = combined.get(safeSessionId)
+    if (existing === undefined || timestamp > existing) {
+      combined.set(safeSessionId, timestamp)
+    }
+    this.pruneSessionCooldownMap(combined, now)
+    this.writeSessionCooldownMap(combined)
   }
 
   private selectDeterministicLeader(liveTabs: readonly TabPresenceRecord[]): string {
@@ -1262,6 +1320,164 @@ export class TabCoordinator {
       this.storage.setItem(this.dedupStorageKey, JSON.stringify(payload))
     } catch {
       // Storage may be unavailable or full (QuotaExceededError); keep in-memory ledger intact.
+    }
+  }
+
+  private readDegradedClaims(now: number): Map<string, DegradedClaimEntry> {
+    const claims = new Map<string, DegradedClaimEntry>()
+    if (!this.storage) return claims
+
+    let raw: string | null = null
+    try {
+      raw = this.storage.getItem(this.degradedClaimStorageKey)
+    } catch {
+      return claims
+    }
+    if (raw === null) return claims
+
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (isPlainRecord(parsed) && parsed.version === 1 && isPlainRecord(parsed.claims)) {
+        for (const [key, value] of Object.entries(parsed.claims)) {
+          if (
+            SAFE_EVENT_ID_PATTERN.test(key) &&
+            isPlainRecord(value) &&
+            typeof value.owner === 'string' &&
+            SAFE_ID_PATTERN.test(value.owner) &&
+            isFiniteNonNegativeNumber(value.expiresAt) &&
+            value.expiresAt > now
+          ) {
+            claims.set(key, { owner: value.owner, expiresAt: value.expiresAt })
+          }
+        }
+      }
+    } catch {
+      return claims
+    }
+
+    return claims
+  }
+
+  private writeDegradedClaims(claimsMap: Map<string, DegradedClaimEntry>): void {
+    if (!this.storage) return
+    const claims: Record<string, DegradedClaimEntry> = {}
+    for (const [eventId, entry] of claimsMap.entries()) {
+      claims[eventId] = entry
+    }
+    const payload: DegradedClaimRecord = { version: 1, claims }
+    try {
+      this.storage.setItem(this.degradedClaimStorageKey, JSON.stringify(payload))
+    } catch {
+      // Ignore storage write errors in restricted environments.
+    }
+  }
+
+  private tryAcquireDegradedClaim(eventId: string, now: number): boolean {
+    if (!this.storage) return true
+    const claims = this.readDegradedClaims(now)
+    const existing = claims.get(eventId)
+    if (existing && existing.owner !== this.tabId && existing.expiresAt > now) {
+      return false
+    }
+    claims.set(eventId, { owner: this.tabId, expiresAt: now + DEGRADED_CLAIM_TTL_MS })
+    while (claims.size > this.dedupMaxEntries) {
+      const oldestKey = claims.keys().next().value
+      if (oldestKey === undefined) break
+      claims.delete(oldestKey)
+    }
+    this.writeDegradedClaims(claims)
+    const verified = this.readDegradedClaims(now).get(eventId)
+    return verified?.owner === this.tabId
+  }
+
+  private releaseDegradedClaim(eventId: string): void {
+    if (!this.storage) return
+    const now = this.now()
+    const claims = this.readDegradedClaims(now)
+    const existing = claims.get(eventId)
+    if (existing && existing.owner === this.tabId) {
+      claims.delete(eventId)
+      this.writeDegradedClaims(claims)
+    }
+  }
+
+  private pruneSessionCooldownMap(entries: Map<string, number>, now: number): boolean {
+    let changed = false
+    for (const [sessionId, ts] of Array.from(entries.entries())) {
+      if (!SAFE_ID_PATTERN.test(sessionId) || !isFiniteNonNegativeNumber(ts) || now - ts > DEFAULT_COOLDOWN_TTL_MS) {
+        entries.delete(sessionId)
+        changed = true
+      }
+    }
+    if (entries.size > DEFAULT_COOLDOWN_MAX_ENTRIES) {
+      const sorted = Array.from(entries.entries()).sort((a, b) => a[1] - b[1])
+      const excess = entries.size - DEFAULT_COOLDOWN_MAX_ENTRIES
+      for (let i = 0; i < excess; i += 1) {
+        const oldest = sorted[i]
+        if (oldest) {
+          entries.delete(oldest[0])
+          changed = true
+        }
+      }
+    }
+    return changed
+  }
+
+  private readSessionCooldownMap(now: number): Map<string, number> {
+    this.pruneSessionCooldownMap(this.localSessionCooldowns, now)
+    const combined = new Map<string, number>(this.localSessionCooldowns)
+    if (!this.storage) return combined
+
+    let raw: string | null = null
+    try {
+      raw = this.storage.getItem(this.cooldownStorageKey)
+    } catch {
+      return combined
+    }
+    if (raw === null) return combined
+
+    const storageEntries = new Map<string, number>()
+    let needsCleanupWrite = false
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (isPlainRecord(parsed) && parsed.version === 1 && isPlainRecord(parsed.entries)) {
+        for (const [key, value] of Object.entries(parsed.entries)) {
+          if (SAFE_ID_PATTERN.test(key) && isFiniteNonNegativeNumber(value)) {
+            storageEntries.set(key, value)
+          } else {
+            needsCleanupWrite = true
+          }
+        }
+      }
+    } catch {
+      return combined
+    }
+
+    const pruned = this.pruneSessionCooldownMap(storageEntries, now)
+    if (pruned || needsCleanupWrite) {
+      this.writeSessionCooldownMap(storageEntries)
+    }
+
+    for (const [sessionId, ts] of storageEntries.entries()) {
+      const existing = combined.get(sessionId)
+      if (existing === undefined || ts > existing) {
+        combined.set(sessionId, ts)
+      }
+    }
+    this.pruneSessionCooldownMap(combined, now)
+    return combined
+  }
+
+  private writeSessionCooldownMap(entriesMap: Map<string, number>): void {
+    if (!this.storage) return
+    const entries: Record<string, number> = {}
+    for (const [sessionId, ts] of entriesMap.entries()) {
+      entries[sessionId] = ts
+    }
+    try {
+      this.storage.setItem(this.cooldownStorageKey, JSON.stringify({ version: 1, entries }))
+    } catch {
+      // Keep in-memory cooldown map intact when storage write fails.
     }
   }
 }

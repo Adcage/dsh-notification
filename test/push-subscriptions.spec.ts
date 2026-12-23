@@ -557,4 +557,30 @@ describe('Phase 07: RFC 8292 VAPID JWT & RFC 8291 aes128gcm push-sender', () => 
     expect(JSON.stringify(subStore)).not.toContain(client.keys.auth)
     expect(inspect(subStore)).not.toContain(secretEndpoint)
   })
+
+  it('deduplicates subscriptions by endpoint within the same principal when a browser re-subscribes under a new deviceId', () => {
+    const store = new PushSubscriptionStore({ now: () => 1_700_000_000_000 })
+    const sharedEndpoint = 'https://push.example.test/subscriptions/same-browser-endpoint'
+    const keysA = makeClientPushKeypair().keys
+    const keysB = makeClientPushKeypair().keys
+
+    store.upsert('p-owner', {
+      deviceId: 'dev-old-id',
+      deviceLabel: 'Windows Chrome',
+      endpoint: sharedEndpoint,
+      keys: keysA,
+    })
+    store.upsert('p-owner', {
+      deviceId: 'dev-new-id',
+      deviceLabel: 'Windows Chrome',
+      endpoint: sharedEndpoint,
+      keys: keysB,
+    })
+
+    const devices = store.listDevices('p-owner')
+    expect(devices).toHaveLength(1)
+    expect(devices[0]?.deviceId).toBe('dev-new-id')
+    expect(store.getSubscription('p-owner', 'dev-old-id')).toBeUndefined()
+    expect(store.getSubscription('p-owner', 'dev-new-id')?.keys).toEqual(keysB)
+  })
 })

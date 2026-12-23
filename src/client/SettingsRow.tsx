@@ -737,6 +737,25 @@ export function SettingsRow({
             </select>
           </div>
         </div>
+        <div className="dsh-notif-field">
+          <div className="dsh-notif-copy">
+            <div className="dsh-notif-title-line">
+              <span className="dsh-notif-label">{t('sidebarHighlight.label')}</span>
+            </div>
+            <div className="dsh-notif-desc">{t('sidebarHighlight.description')}</div>
+          </div>
+          <div className="dsh-notif-control">
+            <ToggleSwitch
+              checked={effective.highlightUnreadSessions}
+              disabled={devicePrefsDisabled}
+              label={t('sidebarHighlight.label')}
+              dataSetting="sidebar-highlight"
+              onChange={(next) => {
+                updateDeviceOverride({ highlightUnreadSessions: next })
+              }}
+            />
+          </div>
+        </div>
       </div>
   )
 

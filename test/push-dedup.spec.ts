@@ -517,4 +517,39 @@ describe('Phase 07 (B02): PushCoordinator online/push dual-channel dedup', () =>
     await coordinator.waitForIdle()
     expect(sendPush).not.toHaveBeenCalled()
   })
+
+  it('default onlineAckWindowMs tolerates background-tab throttling (ack at 2500ms cancels push)', async () => {
+    vi.useFakeTimers()
+    const vapidStore = new VapidStore()
+    const subscriptionStore = new PushSubscriptionStore()
+    subscriptionStore.upsert('p-owner', {
+      deviceId: 'dev-bg',
+      deviceLabel: 'Background Chrome',
+      endpoint: 'https://push.example.test/bg-tab',
+      keys: makeKeys(),
+    })
+
+    const sendPush = vi.fn(async (): Promise<PushSendResult> => ({ ok: true, status: 201 }))
+    const coordinator = new PushCoordinator({
+      vapidStore,
+      subscriptionStore,
+      sendPush,
+      canReadSession: () => true,
+    })
+    activeCoordinators.push(coordinator)
+
+    const event = makeTurnEvent('sess-bg', 1)
+    coordinator.scheduleEventPush({
+      principalKey: 'p-owner',
+      principal: { kind: 'owner' },
+      event,
+    })
+
+    await vi.advanceTimersByTimeAsync(2500)
+    coordinator.recordOnlineAck('p-owner', 'dev-bg', event.eventId, 'system-requested')
+
+    await vi.advanceTimersByTimeAsync(5000)
+    await coordinator.waitForIdle()
+    expect(sendPush).not.toHaveBeenCalled()
+  })
 })
